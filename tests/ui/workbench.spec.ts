@@ -523,6 +523,7 @@ test("imports, connects, and exercises manual server primitives", async ({ page 
                 description: "Return the **supplied** message.\n\n    - Supports `echo` output.\n    - Keeps the response concise.",
                 inputSchema: {
                   type: "object",
+                  required: ["count"],
                   properties: {
                     message: {
                       type: "string",

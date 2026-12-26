@@ -26,12 +26,18 @@ export function schemaType(schema: JsonSchema) {
   return "string";
 }
 
-export function emptySchemaValue(schema: JsonSchema): unknown {
+/**
+ * Value to start with. Optional properties are left out, because sending an
+ * empty value is not the same as sending none.
+ */
+export function emptySchemaValue(schema: JsonSchema, withOptional = false): unknown {
   if (schema.default !== undefined) return schema.default;
   if (schema.enum?.length) return schema.enum[0];
   switch (schemaType(schema)) {
     case "object": return Object.fromEntries(
-      Object.entries(schema.properties ?? {}).map(([name, property]) => [name, emptySchemaValue(property)]),
+      Object.entries(schema.properties ?? {})
+        .filter(([name]) => withOptional || schema.required?.includes(name))
+        .map(([name, property]) => [name, emptySchemaValue(property, withOptional)]),
     );
     case "array": return [];
     case "boolean": return false;
@@ -49,20 +55,9 @@ export function emptySchemaValue(schema: JsonSchema): unknown {
   }
 }
 
-export function schemaObjectInitial(schema: unknown): Record<string, unknown> {
-  const initial = emptySchemaValue(asSchema(schema));
+export function schemaObjectInitial(schema: unknown, withOptional = false): Record<string, unknown> {
+  const initial = emptySchemaValue(asSchema(schema), withOptional);
   return initial && typeof initial === "object" && !Array.isArray(initial)
     ? initial as Record<string, unknown>
     : {};
-}
-
-export function generatedArguments(schemaInput: unknown): Record<string, unknown> {
-  const schema = asSchema(schemaInput);
-  if (schemaType(schema) !== "object") return {};
-  return Object.fromEntries(
-    Object.entries(schema.properties ?? {}).map(([name, property]) => [
-      name,
-      emptySchemaValue(property),
-    ]),
-  );
 }

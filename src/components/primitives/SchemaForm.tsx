@@ -1,7 +1,8 @@
 import { Plus, Trash2 } from "lucide-react";
-import { asSchema, emptySchemaValue, schemaType } from "../../lib/schema";
+import { asSchema, emptySchemaValue, schemaObjectInitial, schemaType } from "../../lib/schema";
 import { MarkdownText } from "./MarkdownText";
 
+/** Edits a value by its schema. `undefined` stands for a value that is not sent. */
 export function SchemaForm({
   schema: schemaInput,
   value,
@@ -16,9 +17,15 @@ export function SchemaForm({
   const schema = asSchema(schemaInput);
   const type = schemaType(schema);
 
+  const defaultText = schema.default === undefined ? "" : `Default: ${JSON.stringify(schema.default)}`;
+
   if (schema.enum?.length) {
     return (
-      <select value={JSON.stringify(value ?? schema.enum[0])} onChange={(event) => onChange(JSON.parse(event.currentTarget.value))}>
+      <select
+        value={value === undefined ? "" : JSON.stringify(value)}
+        onChange={(event) => onChange(event.currentTarget.value ? JSON.parse(event.currentTarget.value) : undefined)}
+      >
+        <option value="">{defaultText || "Not sent"}</option>
         {schema.enum.map((option) => <option key={JSON.stringify(option)} value={JSON.stringify(option)}>{String(option)}</option>)}
       </select>
     );
@@ -28,11 +35,20 @@ export function SchemaForm({
       ? value as Record<string, unknown>
       : {};
     const required = new Set(schema.required ?? []);
+    const setProperty = (name: string, next: unknown) => {
+      // Setting the first property of an optional object adds the required ones.
+      const base = value === undefined ? schemaObjectInitial(schema) : objectValue;
+      const { [name]: _, ...others } = base;
+      onChange(next === undefined ? others : { ...base, [name]: next });
+    };
     return (
       <div className="schema-fields">
         {Object.entries(schema.properties ?? {}).map(([name, property]) => (
           <label className="schema-field" key={name}>
-            <span>{property.title ?? name}{required.has(name) && <b> *</b>}</span>
+            <span>
+              {property.title ?? name}{required.has(name) && <b> *</b>}
+              {objectValue[name] === undefined && <em>{required.has(name) ? "Missing" : "Not sent"}</em>}
+            </span>
             {property.description && (
               <MarkdownText
                 value={property.description}
@@ -43,10 +59,21 @@ export function SchemaForm({
             )}
             <SchemaForm
               schema={property}
-              value={objectValue[name] ?? emptySchemaValue(property)}
-              onChange={(next) => onChange({ ...objectValue, [name]: next })}
+              value={objectValue[name]}
+              onChange={(next) => setProperty(name, next)}
               renderMarkdown={renderMarkdown}
             />
+            {/* A label belongs to the first control in it, so this comes last. */}
+            {objectValue[name] !== undefined && !required.has(name) && (
+              <button
+                className="text-button schema-field-clear"
+                type="button"
+                aria-label={`Do not send ${name}`}
+                onClick={() => setProperty(name, undefined)}
+              >
+                Clear
+              </button>
+            )}
           </label>
         ))}
         {Object.keys(schema.properties ?? {}).length === 0 && <span className="empty-form">No arguments</span>}
@@ -69,12 +96,23 @@ export function SchemaForm({
     );
   }
   if (type === "boolean") {
-    return <input type="checkbox" checked={Boolean(value)} onChange={(event) => onChange(event.currentTarget.checked)} />;
+    return <input type="checkbox" checked={Boolean(value ?? schema.default)} onChange={(event) => onChange(event.currentTarget.checked)} />;
   }
   if (type === "number" || type === "integer") {
-    const emptyValue = emptySchemaValue(schema);
-    const fallback = typeof emptyValue === "number" ? emptyValue : 0;
-    return <input type="number" min={schema.minimum} max={schema.maximum} step={type === "integer" ? 1 : "any"} value={typeof value === "number" ? value : fallback} onChange={(event) => onChange(event.currentTarget.valueAsNumber)} />;
+    return (
+      <input
+        type="number"
+        min={schema.minimum}
+        max={schema.maximum}
+        step={type === "integer" ? 1 : "any"}
+        value={typeof value === "number" ? value : ""}
+        placeholder={defaultText}
+        onChange={(event) => {
+          const next = event.currentTarget.valueAsNumber;
+          onChange(Number.isNaN(next) ? undefined : next);
+        }}
+      />
+    );
   }
-  return <input type="text" value={typeof value === "string" ? value : ""} onChange={(event) => onChange(event.currentTarget.value)} />;
+  return <input type="text" value={typeof value === "string" ? value : ""} placeholder={defaultText} onChange={(event) => onChange(event.currentTarget.value)} />;
 }

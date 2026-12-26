@@ -478,6 +478,28 @@
 }
 
 .schema-field > span b { color: var(--accent); }
+.schema-field > span em,
+.schema-field-clear.text-button {
+  color: var(--muted);
+  font-size: 9px;
+  font-style: normal;
+  font-weight: 400;
+}
+
+.schema-field > span em { float: right; }
+
+.schema-field { position: relative; }
+
+.schema-field-clear.text-button {
+  position: absolute;
+  top: 0;
+  right: 0;
+  height: auto;
+  min-height: 0;
+  padding: 0;
+  line-height: 1.4;
+  text-decoration: underline;
+}
 
 .schema-field > small {
   color: var(--muted);

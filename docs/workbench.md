@@ -38,7 +38,7 @@ The activity section shows the latest retained semantic protocol events. The ful
 
 ## Tools
 
-Tools are listed on the left and can be filtered or sorted. Selecting a tool shows its description, generated argument form, and input schema. The form handles common JSON Schema fields and can be switched to raw JSON when a server uses a schema that needs manual editing.
+Tools are listed on the left and can be filtered or sorted. Selecting a tool shows its description, generated argument form, and input schema. Optional arguments are only sent when you set them, and **Clear** leaves them out again. The form handles common JSON Schema fields and can be switched to raw JSON when a server uses a schema that needs manual editing.
 
 Tools, resources, and prompts keep what you entered while the app is running, also when you switch to another tab or server, or connect again. **Reset** restores the initial arguments. Results are kept until the next connection.
 

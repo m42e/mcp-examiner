@@ -51,3 +51,72 @@ test("keeps input and results when the view changes", async ({ page }) => {
   await expect(message).toHaveValue("");
   await expect(page.getByRole("button", { name: "Reset" })).toHaveCount(0);
 });
+
+test("sends optional arguments only when they are set", async ({ page }) => {
+  const calls: unknown[] = [];
+  const schema = {
+    type: "object",
+    required: ["query"],
+    properties: {
+      query: { type: "string" },
+      note: { type: "string" },
+      limit: { type: "integer", default: 10 },
+      order: { type: "string", enum: ["up", "down"] },
+      strict: { type: "boolean" },
+      filter: {
+        type: "object",
+        required: ["field"],
+        properties: { field: { type: "string" }, value: { type: "string" } },
+      },
+    },
+  };
+  await mockBackend(page, {
+    configs: { "/tmp/a.json": { profiles: [httpProfile("alpha")] } },
+    commands: {
+      connect_server: () => snapshot("alpha", { tools: [tool("search", schema)] }),
+      call_tool: ({ request }) => {
+        calls.push((request as { arguments: unknown }).arguments);
+        return { content: [] };
+      },
+    },
+  });
+  await openRecent(page, "a.json");
+  await connect(page);
+  const run = async () => {
+    const count = calls.length;
+    await page.getByRole("button", { name: "Run tool" }).click();
+    await expect.poll(() => calls.length).toBe(count + 1);
+    return calls[count];
+  };
+  await page.getByRole("textbox", { name: /^query/ }).fill("cats");
+  expect(await run()).toEqual({ query: "cats" });
+
+  const limit = page.getByRole("spinbutton", { name: /^limit/ });
+  await expect(limit).toHaveAttribute("placeholder", "Default: 10");
+  await limit.fill("5");
+  await page.getByRole("combobox", { name: /^order/ }).selectOption("down");
+  await page.getByRole("checkbox", { name: /^strict/ }).check();
+  await page.getByRole("textbox", { name: /^value/ }).fill("x");
+  await page.screenshot({ path: "test-results/optional-arguments.png" });
+  expect(await run()).toEqual({
+    query: "cats", limit: 5, order: "down", strict: true, filter: { field: "", value: "x" },
+  });
+
+  // An emptied number used to be sent as null.
+  await page.getByText("limit", { exact: true }).click();
+  await expect(limit).toBeFocused();
+  await limit.fill("");
+  await page.getByRole("combobox", { name: /^order/ }).selectOption({ label: "Not sent" });
+  await page.getByRole("button", { name: "Do not send strict" }).click();
+  await page.getByRole("button", { name: "Do not send filter" }).click();
+  expect(await run()).toEqual({ query: "cats" });
+
+  // Invalid JSON stays editable, and the reason is shown.
+  await page.locator(".schema-editor").getByRole("button", { name: "JSON" }).click();
+  await page.getByLabel("Arguments JSON").fill("[1]");
+  await page.locator(".schema-editor").getByRole("button", { name: "Formatted" }).click();
+  await expect(page.getByRole("alert")).toContainText("Arguments must be a JSON object");
+  await page.getByLabel("Arguments JSON").fill('{"query":"dogs"}');
+  await page.locator(".schema-editor").getByRole("button", { name: "Formatted" }).click();
+  await expect(page.getByRole("textbox", { name: /^query/ })).toHaveValue("dogs");
+});

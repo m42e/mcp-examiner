@@ -1,8 +1,8 @@
 import type { ConnectionSnapshot, PromptSummary } from "../contracts";
-import { generatedArguments } from "./schema";
+import { schemaObjectInitial } from "./schema";
 
-export function promptArgumentValue(prompt: PromptSummary | undefined) {
-  return Object.fromEntries((prompt?.arguments ?? []).map((argument) => [argument.name, ""]));
+export function promptArgumentValue(prompt: PromptSummary | undefined, withOptional = false) {
+  return schemaObjectInitial(promptSchema(prompt), withOptional);
 }
 
 export function promptSchema(prompt: PromptSummary | undefined) {
@@ -51,10 +51,11 @@ export function generateTestDocument(
   snapshot: ConnectionSnapshot,
   selected: Set<string>,
 ) {
+  // Lists optional arguments as well, as a template to edit.
   const calls: unknown[] = [];
   for (const tool of snapshot.tools) {
     if (!selected.has(`tool:${tool.name}`)) continue;
-    const argumentsValue = generatedArguments(tool.inputSchema);
+    const argumentsValue = schemaObjectInitial(tool.inputSchema, true);
     calls.push({
       type: "callTool",
       name: tool.name,
@@ -67,9 +68,7 @@ export function generateTestDocument(
   }
   for (const prompt of snapshot.prompts) {
     if (!selected.has(`prompt:${prompt.name}`)) continue;
-    const argumentsValue = Object.fromEntries(
-      (prompt.arguments ?? []).map((argument) => [argument.name, ""]),
-    );
+    const argumentsValue = promptArgumentValue(prompt, true);
     calls.push({
       type: "getPrompt",
       name: prompt.name,

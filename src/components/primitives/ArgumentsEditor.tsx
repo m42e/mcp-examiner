@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { errorText } from "../../lib/errors";
 import { parseArguments, type ArgumentsDraft } from "../../lib/arguments";
 import { ModeToggle } from "./ModeToggle";
 import { SchemaForm } from "./SchemaForm";
@@ -19,6 +21,8 @@ export function ArgumentsEditor({
   onChange: (draft: ArgumentsDraft) => void;
   onReset: () => void;
 }) {
+  const [jsonError, setJsonError] = useState<string | null>(null);
+
   function changeMode(raw: boolean) {
     if (raw === (draft.json !== null)) return;
     if (raw) {
@@ -27,8 +31,9 @@ export function ArgumentsEditor({
     }
     try {
       onChange({ value: parseArguments(draft), json: null });
-    } catch {
-      return;
+      setJsonError(null);
+    } catch (error) {
+      setJsonError(errorText(error));
     }
   }
 
@@ -38,18 +43,26 @@ export function ArgumentsEditor({
         <span>Arguments</span>
         <div className="arguments-actions">
           {edited && (
-            <button className="text-button" type="button" onClick={onReset}>Reset</button>
+            <button className="text-button" type="button" onClick={() => { setJsonError(null); onReset(); }}>Reset</button>
           )}
           <ModeToggle raw={draft.json !== null} onChange={changeMode} />
         </div>
       </div>
       {draft.json !== null ? (
-        <textarea
-          aria-label="Arguments JSON"
-          value={draft.json}
-          onChange={(event) => onChange({ ...draft, json: event.currentTarget.value })}
-          spellCheck={false}
-        />
+        <>
+          {jsonError && (
+            <p className="automation-error" role="alert">Cannot be shown as a form: {jsonError}</p>
+          )}
+          <textarea
+            aria-label="Arguments JSON"
+            value={draft.json}
+            onChange={(event) => {
+              setJsonError(null);
+              onChange({ ...draft, json: event.currentTarget.value });
+            }}
+            spellCheck={false}
+          />
+        </>
       ) : (
         <SchemaForm
           schema={schema}
