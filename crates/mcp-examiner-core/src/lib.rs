@@ -2,6 +2,7 @@ pub mod config;
 pub mod config_update;
 pub mod model;
 pub mod oauth;
+mod process;
 pub mod protocol;
 pub mod redaction;
 pub mod report;
@@ -23,8 +24,8 @@ pub use oauth::{
     start_oauth_authorization_with_recorder_and_preference,
 };
 pub use protocol::{
-    ConnectionSnapshot, ProtocolError, ProtocolEvent, ProtocolEventDirection, SessionManager,
-    ToolSummary,
+    ConnectionSnapshot, ConsoleLine, ConsoleSource, ProtocolError, ProtocolEvent,
+    ProtocolEventDirection, SessionManager, ToolSummary,
 };
 pub use redaction::{REDACTED, Redactor, is_sensitive_name};
 pub use report::{render_html_report, render_yaml_report, run_problems};

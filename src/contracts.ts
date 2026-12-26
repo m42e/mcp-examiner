@@ -245,6 +245,7 @@ export type TestRunResult = {
   calls: CallRunResult[];
   protocolEvents: ProtocolEvent[];
   httpObservations: HttpObservation[];
+  console: ConsoleLine[];
   connectionError: string | null;
   shutdownError: string | null;
 };
@@ -255,6 +256,13 @@ export type ProtocolEvent = {
   direction: "clientToServer" | "serverToClient" | "internal";
   method: string;
   payload: unknown;
+};
+
+export type ConsoleLine = {
+  sequence: number;
+  elapsedMs: number;
+  source: "stderr" | "process";
+  text: string;
 };
 
 export type HttpObservation = {

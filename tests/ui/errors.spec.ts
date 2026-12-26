@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { connect, httpProfile, mockBackend, openRecent, selectServer, snapshot } from "./backend";
+import { connect, httpProfile, mockBackend, openRecent, selectServer, snapshot, stdioProfile } from "./backend";
 
 const summary = { total: 2, passed: 0, failed: 0, errors: 2 };
 
@@ -23,6 +23,7 @@ function failedRun(connectionError: string) {
       serverSnapshot: null,
       connectionError,
       shutdownError: null,
+      console: [{ sequence: 1, elapsedMs: 3, source: "stderr", text: "FATAL: no database" }],
     },
     reportHtml: "",
     reportYaml: "",
@@ -84,6 +85,8 @@ test("explains why a test run could not connect", async ({ page }) => {
   await page.getByRole("button", { name: "Run all" }).click();
   await expect(page.locator(".automation-results .problem-banner")).toContainText("server exited");
   await expect(page.locator(".run-calls summary")).toHaveCount(2);
+  await page.getByText("Server output (1 lines)").click();
+  await expect(page.locator(".run-output pre")).toHaveText("FATAL: no database");
   await expect(page.getByText(/^Valid test set/)).toHaveCount(0);
   await page.screenshot({ path: "test-results/run-connection-error.png" });
 });
@@ -108,4 +111,26 @@ test("names servers that could not be loaded from a configuration", async ({ pag
   await dialog.getByRole("button", { name: "Open" }).click();
   await dialog.getByRole("button", { name: "Preview" }).click();
   await expect(dialog.locator(".import-message-error")).toHaveText("broken: missing type");
+});
+
+test("shows the output of a local server while it is running", async ({ page }) => {
+  const lines = [{ sequence: 1, elapsedMs: 5, source: "stderr", text: "listening" }];
+  await mockBackend(page, {
+    configs: { "/tmp/a.json": { profiles: [stdioProfile("local"), httpProfile("remote")] } },
+    commands: { server_console: () => lines },
+  });
+  await openRecent(page, "a.json");
+  await page.locator(".workspace-tabs").getByRole("button", { name: "Console" }).click();
+  const output = page.getByRole("log");
+  await expect(output).toContainText("listening");
+  lines.push(
+    { sequence: 2, elapsedMs: 900, source: "stderr", text: "FATAL: DATABASE_URL is not set" },
+    { sequence: 3, elapsedMs: 910, source: "process", text: "Process ended: exit code 1" },
+  );
+  await expect(output).toContainText("exit code 1");
+  await page.screenshot({ path: "test-results/console-output.png" });
+
+  await selectServer(page, "remote");
+  await page.locator(".workspace-tabs").getByRole("button", { name: "Console" }).click();
+  await expect(page.getByText("Remote servers have no process output")).toBeVisible();
 });

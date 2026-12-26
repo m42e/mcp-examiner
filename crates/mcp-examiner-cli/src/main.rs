@@ -213,6 +213,7 @@ fn print_problems(result: &TestRunResult) {
         eprintln!("{problem}: {message}");
     }
     if result.connection_error.is_some() {
+        // The error of a process that ended already contains its output.
         return;
     }
     for call in &result.calls {

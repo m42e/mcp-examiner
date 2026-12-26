@@ -670,6 +670,7 @@ test("imports, connects, and exercises manual server primitives", async ({ page 
               summary: { total: 1, passed: 1, failed: 0, errors: 0 },
               calls: [call],
               connectionError: null,
+              console: [],
               shutdownError: null,
             },
             reportHtml: "<!doctype html><title>Server smoke test</title>",
@@ -682,6 +683,7 @@ test("imports, connects, and exercises manual server primitives", async ({ page 
             yamlPath: "/tmp/server-smoke-test.yaml",
           };
         }
+        if (command === "server_console") return [];
         if (command === "session_events") {
           return [
             {

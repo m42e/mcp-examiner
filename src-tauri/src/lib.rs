@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
 use mcp_examiner_core::{
-    AppInfo, ConfigSourceKind, ConfigUpdateRequest, ConnectionSnapshot, HttpObservation,
-    ImportResult, OAuthCredentialStore, ProtocolEvent, Redactor, ResolutionContext, RunProgress,
-    ServerProfile, SessionManager, TestRunResult, TransportConfig, import_config, parse_test_set,
-    render_html_report, render_yaml_report, resolve_profile, run_test_set_with_oauth_store,
-    save_config,
+    AppInfo, ConfigSourceKind, ConfigUpdateRequest, ConnectionSnapshot, ConsoleLine,
+    HttpObservation, ImportResult, OAuthCredentialStore, ProtocolEvent, Redactor,
+    ResolutionContext, RunProgress, ServerProfile, SessionManager, TestRunResult, TransportConfig,
+    import_config, parse_test_set, render_html_report, render_yaml_report, resolve_profile,
+    run_test_set_with_oauth_store, save_config,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -416,6 +416,14 @@ async fn http_observations(
 }
 
 #[tauri::command]
+async fn server_console(
+    request: DisconnectRequest,
+    sessions: State<'_, SessionManager>,
+) -> Result<Vec<ConsoleLine>, String> {
+    Ok(sessions.console(&request.server_name).await)
+}
+
+#[tauri::command]
 async fn read_resource(
     request: ResourceReadRequest,
     sessions: State<'_, SessionManager>,
@@ -475,6 +483,7 @@ pub fn run() {
             cancel_requests,
             session_events,
             http_observations,
+            server_console,
             read_resource,
             get_prompt
         ])

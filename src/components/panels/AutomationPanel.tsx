@@ -316,6 +316,12 @@ export function AutomationPanel({
             {run.result.shutdownError && (
               <ProblemBanner title="Could not disconnect cleanly" message={run.result.shutdownError} />
             )}
+            {run.result.status === "error" && run.result.console.length > 0 && (
+              <details className="run-output">
+                <summary>Server output ({run.result.console.length} lines)</summary>
+                <pre>{run.result.console.map((line) => line.text).join("\n")}</pre>
+              </details>
+            )}
             {savedReports && (
               <div className="saved-reports" role="status">
                 <Check size={15} />

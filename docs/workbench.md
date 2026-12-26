@@ -58,7 +58,7 @@ The **Network** tab is for Streamable HTTP observations. Each observation can be
 
 The **Protocol** tab is transport-independent. It lists ordered semantic lifecycle, request, response, and internal events with elapsed time and redacted payloads. It is the best place to understand an MCP exchange without reading raw process logs.
 
-The **Console** tab keeps the current connection error and related runtime messages visible. A failed connection can be retried after correcting the profile, resolving an input, or completing OAuth.
+The **Console** tab shows what a local server prints to standard error, how its process ended, and the current connection error. It updates while the server is running, keeps the last 2000 lines, and stays available after the connection failed or ended. Known secrets are redacted. A failed connection can be retried after correcting the profile, resolving an input, or completing OAuth.
 
 ## Timeouts and cancelling
 

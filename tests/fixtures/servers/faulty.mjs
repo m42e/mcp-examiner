@@ -4,11 +4,17 @@
 import http from "node:http";
 import readline from "node:readline";
 
-const tools = ["echo", "hang", "slow-progress", "cancelled"].map((name) => ({
+const tools = ["echo", "hang", "slow-progress", "cancelled", "crash"].map((name) => ({
   name,
   inputSchema: { type: "object", properties: {} },
 }));
 const cancelled = [];
+
+if (process.env.CRASH) {
+  console.error(`\x1b[31mFATAL\x1b[0m: ${process.env.CRASH}`);
+  process.exit(3);
+}
+if (process.env.GREETING) console.error(process.env.GREETING);
 
 // Calls `send` with every message that answers `message`.
 function handle(message, send) {
@@ -42,6 +48,9 @@ function handle(message, send) {
         text("done");
       }
     }, 150);
+  } else if (method === "tools/call" && params.name === "crash") {
+    console.error("out of cheese");
+    process.exit(4);
   } else if (method === "tools/call") {
     // "hang" never answers.
   } else {

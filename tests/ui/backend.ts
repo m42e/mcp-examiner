@@ -21,6 +21,7 @@ const defaults: Record<string, (args: Args) => unknown> = {
   list_oauth_credentials: () => [],
   session_events: () => [],
   http_observations: () => [],
+  server_console: () => [],
   validate_test_set: () => 1,
 };
 
@@ -70,6 +71,13 @@ export function httpProfile(name: string, url = `https://${name}.test/mcp`, scop
     source: { kind: "generic", path: null, scope },
     timeoutMs: null,
     trusted: false,
+  };
+}
+
+export function stdioProfile(name: string) {
+  return {
+    ...httpProfile(name),
+    transport: { type: "stdio", command: "node", args: ["server.mjs"], cwd: null, env: {}, envFile: null },
   };
 }
 

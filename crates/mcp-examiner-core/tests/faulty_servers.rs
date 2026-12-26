@@ -9,8 +9,8 @@ use std::{
 };
 
 use mcp_examiner_core::{
-    ConfigSourceKind, FORMAT_VERSION, ProfileSource, ProtocolSelection, ResolutionContext,
-    RunStatus, ServerProfile, SessionManager, TransportConfig, parse_test_set,
+    ConfigSourceKind, ConsoleSource, FORMAT_VERSION, ProfileSource, ProtocolSelection,
+    ResolutionContext, RunStatus, ServerProfile, SessionManager, TransportConfig, parse_test_set,
     protocol::ProtocolError, render_html_report, run_test_set,
 };
 use serde_json::{Value, json};
@@ -262,4 +262,62 @@ async fn failed_connections_are_part_of_the_result() {
     assert!(result.protocol_events[0].payload["error"].is_string());
     assert!(result.http_observations[0].error.is_some());
     assert!(render_html_report(&result).contains("Could not connect"));
+}
+
+#[tokio::test]
+async fn explains_a_server_that_ends_during_startup() {
+    let manager = SessionManager::default();
+    let reason = "DATABASE_TOKEN=tok-5521 is not valid";
+    let mut profile = stdio("crash", None, &[("CRASH", reason), ("TOKEN", "tok-5521")]);
+    // Also covers the longer path of automatic negotiation.
+    profile.protocol = ProtocolSelection::Auto {
+        legacy_version: Some("2025-11-25".to_owned()),
+    };
+    let error = promptly(manager.connect(&profile))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("exit code 3"), "{error}");
+    assert!(error.contains("FATAL: "), "{error}");
+    assert!(!error.contains("tok-5521"), "{error}");
+
+    let console = manager.console("crash").await;
+    assert_eq!(console[0].source, ConsoleSource::Stderr);
+    assert!(!console[0].text.contains("tok-5521"));
+    assert_eq!(console.last().unwrap().source, ConsoleSource::Process);
+}
+
+#[tokio::test]
+async fn explains_a_server_that_ends_during_a_call() {
+    let manager = SessionManager::default();
+    let profile = stdio("crash", None, &[("GREETING", "ready")]);
+    manager.connect(&profile).await.unwrap();
+    let error = promptly(call(&manager, "crash", "crash"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("exit code 4"), "{error}");
+    assert!(error.contains("ready\nout of cheese"), "{error}");
+    promptly(manager.disconnect("crash")).await.unwrap();
+
+    // The next connection starts with an empty console.
+    let error = manager
+        .connect(&stdio("crash", None, &[("CRASH", "again")]))
+        .await
+        .unwrap_err();
+    assert!(!error.to_string().contains("out of cheese"));
+}
+
+#[tokio::test]
+async fn names_a_command_that_cannot_be_started() {
+    let mut profile = stdio("missing", None, &[]);
+    let TransportConfig::Stdio { command, .. } = &mut profile.transport else {
+        unreachable!()
+    };
+    *command = "no-such-mcp-server".to_owned();
+    let error = SessionManager::default()
+        .connect(&profile)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("no-such-mcp-server"));
 }

@@ -966,7 +966,7 @@ function App() {
                 />
               ) : activeTab === "console" ? (
                 <ConsolePanel
-                  serverName={selectedProfile.name}
+                  profile={selectedProfile}
                   connected={Boolean(selectedConnection)}
                   connectionError={selectedError}
                   onClearError={() => clearConnectionError(selectedProfile.name)}

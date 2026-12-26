@@ -7,9 +7,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    AssertionOutcome, ConnectionSnapshot, FORMAT_VERSION, HttpObservation, OAuthCredentialStore,
-    ProtocolEvent, Redactor, ResolutionContext, ServerProfile, SessionManager, TestCall, TestSet,
-    assert_response,
+    AssertionOutcome, ConnectionSnapshot, ConsoleLine, FORMAT_VERSION, HttpObservation,
+    OAuthCredentialStore, ProtocolEvent, Redactor, ResolutionContext, ServerProfile,
+    SessionManager, TestCall, TestSet, assert_response,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +60,8 @@ pub struct TestRunResult {
     pub calls: Vec<CallRunResult>,
     pub protocol_events: Vec<ProtocolEvent>,
     pub http_observations: Vec<HttpObservation>,
+    #[serde(default)]
+    pub console: Vec<ConsoleLine>,
     pub connection_error: Option<String>,
     pub shutdown_error: Option<String>,
 }
@@ -158,6 +160,7 @@ where
         calls: Vec::with_capacity(test_set.calls.len()),
         protocol_events: Vec::new(),
         http_observations: Vec::new(),
+        console: Vec::new(),
         connection_error: None,
         shutdown_error: None,
     };
@@ -211,6 +214,7 @@ where
                 .collect();
             result.protocol_events = sessions.events(&profile.name).await;
             result.http_observations = sessions.http_observations(&profile.name).await;
+            result.console = sessions.console(&profile.name).await;
             result.duration_ms = elapsed_ms(started);
             return result;
         }
@@ -281,6 +285,7 @@ where
     }
     result.protocol_events = sessions.events(&profile.name).await;
     result.http_observations = sessions.http_observations(&profile.name).await;
+    result.console = sessions.console(&profile.name).await;
     result.status = if result.shutdown_error.is_some() || result.summary.errors > 0 {
         RunStatus::Error
     } else if result.summary.failed > 0 {

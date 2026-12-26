@@ -87,7 +87,7 @@ Reasons for errors and failed assertions are printed to standard error, along wi
 
 Every run writes two adjacent files with the same basename, including runs that could not connect. `--report` accepts the path of either file:
 
-- `.html`: a self-contained, styled report with restrictive CSP, sticky navigation, redacted server configuration, negotiated server snapshot, original call definitions, responses, assertions, and protocol/transport evidence.
+- `.html`: a self-contained, styled report with restrictive CSP, sticky navigation, redacted server configuration, negotiated server snapshot, original call definitions, responses, assertions, protocol/transport evidence, and the standard error output of a local server.
 - `.yaml`: the complete redacted machine-readable run model with the same configuration, snapshot, call arguments and expectations, results, and evidence.
 
 The app's **Save HTML + YAML** action accepts an HTML target path and displays the two absolute paths after writing. No external assets or network requests are needed to open the generated HTML report.

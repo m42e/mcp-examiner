@@ -276,3 +276,54 @@
   white-space: pre-wrap;
 }
 
+.console-output {
+  max-height: 520px;
+  margin-top: 12px;
+  padding: 12px 14px;
+  overflow: auto;
+  color: #e5e9e1;
+  background: #20241f;
+  border-radius: 5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.console-output > div {
+  display: grid;
+  grid-template-columns: 74px minmax(0, 1fr);
+  gap: 10px;
+}
+
+.console-output small {
+  color: #8d958a;
+  text-align: right;
+}
+
+.console-output span {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.console-output .console-process {
+  color: #e6b566;
+}
+
+.run-output {
+  margin-bottom: 12px;
+  font-size: 11px;
+}
+
+.run-output summary {
+  cursor: pointer;
+}
+
+.run-output pre {
+  max-height: 260px;
+  margin: 8px 0 0;
+  padding: 12px;
+  overflow: auto;
+  color: #e5e9e1;
+  background: #20241f;
+  white-space: pre-wrap;
+}

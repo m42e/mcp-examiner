@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, VecDeque},
     future::Future,
     sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
@@ -16,7 +16,7 @@ use rmcp::{
         RoleClient, RunningService, ServiceError,
     },
     transport::{
-        AuthClient, StreamableHttpClientTransport, TokioChildProcess,
+        AuthClient, StreamableHttpClientTransport,
         streamable_http_client::StreamableHttpClientTransportConfig,
     },
 };
@@ -32,6 +32,7 @@ use crate::{
     ServerProfile, TransportConfig, TransportRecorder,
     oauth::authorization_manager,
     oauth::authorization_snapshot,
+    process::{ProcessExit, ServerProcess},
     requests::{HttpRequestControl, Operation, Operations, RequestChannel, UserRequest},
     resolve_profile,
 };
@@ -43,6 +44,11 @@ const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 /// How long rmcp waits for `server/discover` before it tries `initialize`.
 const AUTO_DISCOVER_TIMEOUT: Duration = Duration::from_secs(10);
+/// A closed connection is noticed slightly before the end of the process.
+const EXIT_DETECTION_TIMEOUT: Duration = Duration::from_secs(1);
+const MAX_CONSOLE_LINES: usize = 2000;
+/// Lines of output that are repeated in an error.
+const MAX_ERROR_OUTPUT_LINES: usize = 20;
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 /// Lets the request timeout, which has the clearer error, fire first.
 const HTTP_TIMEOUT_MARGIN: Duration = Duration::from_millis(250);
@@ -63,8 +69,17 @@ pub enum ProtocolError {
     InvalidHeaderName(String),
     #[error("invalid value for HTTP header '{0}'")]
     InvalidHeaderValue(String),
-    #[error("unable to start MCP server: {0}")]
-    Spawn(#[from] std::io::Error),
+    #[error("could not start '{command}': {source}")]
+    Spawn {
+        command: String,
+        source: std::io::Error,
+    },
+    #[error("the server process ended ({status}){}", last_output(output))]
+    Exited {
+        status: String,
+        /// The last lines of its standard error, already redacted.
+        output: String,
+    },
     #[error("MCP connection failed: {0}")]
     Connect(String),
     #[error("OAuth login required for MCP server")]
@@ -173,15 +188,36 @@ pub struct ProtocolEvent {
     pub payload: Value,
 }
 
-/// Ordered protocol events of a session. They stay available after it ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ConsoleSource {
+    /// A line that the server printed to standard error.
+    Stderr,
+    /// Information about the server process.
+    Process,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsoleLine {
+    /// Position in the whole output. Old lines may have been discarded.
+    pub sequence: u64,
+    pub elapsed_ms: u64,
+    pub source: ConsoleSource,
+    pub text: String,
+}
+
+/// Protocol events and process output of a connection. They stay available
+/// after it failed or ended.
 struct EventLog {
     redactor: Redactor,
     started: Instant,
     events: Vec<ProtocolEvent>,
+    console: VecDeque<ConsoleLine>,
 }
 
 #[derive(Clone)]
-struct SharedEventLog(Arc<StdMutex<EventLog>>);
+pub(crate) struct SharedEventLog(Arc<StdMutex<EventLog>>);
 
 impl SharedEventLog {
     fn new(redactor: Redactor) -> Self {
@@ -189,6 +225,7 @@ impl SharedEventLog {
             redactor,
             started: Instant::now(),
             events: Vec::new(),
+            console: VecDeque::new(),
         })))
     }
 
@@ -206,6 +243,48 @@ impl SharedEventLog {
             payload: log.redactor.redact_json(payload),
         };
         log.events.push(event);
+    }
+
+    pub(crate) fn record_console(&self, source: ConsoleSource, text: &str) {
+        let mut log = self.lock();
+        let line = ConsoleLine {
+            sequence: log.console.back().map_or(1, |line| line.sequence + 1),
+            elapsed_ms: log.started.elapsed().as_millis() as u64,
+            source,
+            text: log.redactor.redact_text(text),
+        };
+        if log.console.len() == MAX_CONSOLE_LINES {
+            log.console.pop_front();
+        }
+        log.console.push_back(line);
+    }
+
+    /// The last lines the server printed.
+    fn last_output(&self) -> String {
+        let log = self.lock();
+        let lines = log
+            .console
+            .iter()
+            .filter(|line| line.source == ConsoleSource::Stderr)
+            .map(|line| line.text.as_str())
+            .collect::<Vec<_>>();
+        lines[lines.len().saturating_sub(MAX_ERROR_OUTPUT_LINES)..].join("\n")
+    }
+
+    /// Replaces the error of a broken connection when the reason is that the
+    /// server process ended.
+    async fn explain(&self, error: ProtocolError, exit: Option<&ProcessExit>) -> ProtocolError {
+        let (ProtocolError::Connect(_) | ProtocolError::Request(_), Some(exit)) = (&error, exit)
+        else {
+            return error;
+        };
+        match exit.within(EXIT_DETECTION_TIMEOUT).await {
+            Some(status) => ProtocolError::Exited {
+                status,
+                output: self.last_output(),
+            },
+            None => error,
+        }
     }
 
     /// Records the outcome of a request and returns its redacted result.
@@ -245,6 +324,7 @@ struct ManagedSession {
     requests: RequestChannel,
     log: SharedEventLog,
     transport_recorder: Option<TransportRecorder>,
+    process: Option<ServerProcess>,
 }
 
 impl ManagedSession {
@@ -259,7 +339,11 @@ impl ManagedSession {
         if let Some(http) = &self.requests.http {
             http.abort_all();
         }
-        match self.service.close_with_timeout(SHUTDOWN_TIMEOUT).await {
+        let closed = self.service.close_with_timeout(SHUTDOWN_TIMEOUT).await;
+        if let Some(process) = self.process {
+            process.stop().await;
+        }
+        match closed {
             Ok(Some(_)) => Ok(()),
             Ok(None) => Err(ProtocolError::Shutdown(format!(
                 "it did not stop within {} ms",
@@ -311,18 +395,22 @@ impl SessionManager {
         oauth_store: Option<Arc<dyn OAuthCredentialStore>>,
     ) -> Result<ConnectionSnapshot, ProtocolError> {
         let operation = self.operations.begin(&profile.name);
+        let previous = self.state.lock().await.sessions.remove(&profile.name);
+        if let Some(previous) = previous {
+            previous.close().await?;
+        }
+        let log = SharedEventLog::new(Redactor::for_connection(profile, context));
+        self.state
+            .lock()
+            .await
+            .logs
+            .insert(profile.name.clone(), log.clone());
         let result = tokio::select! {
-            result = self.open_session(profile, context, oauth_store) => result,
+            result = self.open_session(profile, context, oauth_store, log.clone()) => result,
             () = operation.cancelled() => Err(ProtocolError::Cancelled),
         };
         if let Err(error) = &result {
-            let log = SharedEventLog::new(Redactor::for_connection(profile, context));
             log.record_error("session/connect", error);
-            self.state
-                .lock()
-                .await
-                .logs
-                .insert(profile.name.clone(), log);
         }
         result
     }
@@ -344,15 +432,12 @@ impl SessionManager {
         profile: &ServerProfile,
         context: &ResolutionContext,
         oauth_store: Option<Arc<dyn OAuthCredentialStore>>,
+        log: SharedEventLog,
     ) -> Result<ConnectionSnapshot, ProtocolError> {
         let redactor = Redactor::for_connection(profile, context);
         let profile = resolve_profile(profile, context)?;
         if !profile.trusted {
             return Err(ProtocolError::UntrustedProfile(profile.name.clone()));
-        }
-        let previous = self.state.lock().await.sessions.remove(&profile.name);
-        if let Some(previous) = previous {
-            previous.close().await?;
         }
 
         let configured_timeout = profile
@@ -363,7 +448,7 @@ impl SessionManager {
         let request_timeout = configured_timeout.unwrap_or(DEFAULT_REQUEST_TIMEOUT);
 
         let (_, _, expected_version) = protocol_setup(&profile.protocol)?;
-        let (session, transport_recorder, http_control) = match &profile.transport {
+        let (session, transport_recorder, http_control, process) = match &profile.transport {
             TransportConfig::Stdio {
                 command,
                 args,
@@ -371,20 +456,19 @@ impl SessionManager {
                 env,
                 env_file,
             } => {
-                let mut process = Command::new(command);
-                process.args(args);
-                process.kill_on_drop(true);
+                let mut server = Command::new(command);
+                server.args(args);
                 if let Some(cwd) = cwd {
-                    process.current_dir(cwd);
+                    server.current_dir(cwd);
                 }
                 debug_assert!(env_file.is_none());
                 for (key, value) in env {
                     match environment_value(key, value)? {
                         Some(value) => {
-                            process.env(key, value);
+                            server.env(key, value);
                         }
                         None => {
-                            process.env_remove(key);
+                            server.env_remove(key);
                         }
                     }
                 }
@@ -396,7 +480,13 @@ impl SessionManager {
                     ProtocolSelection::Auto { .. } => AUTO_DISCOVER_TIMEOUT,
                     _ => Duration::ZERO,
                 };
-                let transport = TokioChildProcess::new(process)?;
+                let (process, transport) =
+                    ServerProcess::spawn(server, log.clone()).map_err(|source| {
+                        ProtocolError::Spawn {
+                            command: command.clone(),
+                            source,
+                        }
+                    })?;
                 let session = await_connection(
                     async {
                         client_info
@@ -406,8 +496,12 @@ impl SessionManager {
                     },
                     connect_timeout + probe_timeout,
                 )
-                .await?;
-                (session, None, None)
+                .await;
+                let session = match session {
+                    Ok(session) => session,
+                    Err(error) => return Err(log.explain(error, Some(&process.exit())).await),
+                };
+                (session, None, None, Some(process))
             }
             TransportConfig::Http { url, headers, .. }
             | TransportConfig::Auto { url, headers, .. } => {
@@ -449,7 +543,7 @@ impl SessionManager {
                         })?
                     }
                 };
-                (session, Some(recorder), Some(control))
+                (session, Some(recorder), Some(control), None)
             }
             other => {
                 return Err(ProtocolError::UnsupportedTransport(
@@ -571,7 +665,6 @@ impl SessionManager {
             discovery_errors,
         };
 
-        let log = SharedEventLog::new(redactor);
         log.record(
             ProtocolEventDirection::Internal,
             "session/connect",
@@ -592,13 +685,13 @@ impl SessionManager {
                 closed: CancellationToken::new(),
             },
             service: session,
-            log: log.clone(),
+            log,
             transport_recorder,
+            process,
         };
         let mut state = self.state.lock().await;
         state.pending_transport_recorders.remove(&profile.name);
         state.transport_histories.remove(&profile.name);
-        state.logs.insert(profile.name.clone(), log);
         state.sessions.insert(profile.name.clone(), managed);
 
         Ok(snapshot)
@@ -614,19 +707,23 @@ impl SessionManager {
         request: UserRequest,
     ) -> Result<Value, ProtocolError> {
         let operation = self.operations.begin(server_name);
-        let (requests, log) = {
+        let (requests, log, exit) = {
             let state = self.state.lock().await;
             let session = state
                 .sessions
                 .get(server_name)
                 .ok_or_else(|| ProtocolError::NotConnected(server_name.to_owned()))?;
-            (session.requests.clone(), session.log.clone())
+            let exit = session.process.as_ref().map(ServerProcess::exit);
+            (session.requests.clone(), session.log.clone(), exit)
         };
         if let Some(arguments) = payload.get("arguments") {
             log.lock().redactor.register_sensitive_json(arguments);
         }
         log.record(ProtocolEventDirection::ClientToServer, method, &payload);
-        let result = requests.send(request, &operation).await;
+        let result = match requests.send(request, &operation).await {
+            Ok(result) => Ok(result),
+            Err(error) => Err(log.explain(error, exit.as_ref()).await),
+        };
         log.record_result(method, result)
     }
 
@@ -716,6 +813,16 @@ impl SessionManager {
             .logs
             .get(server_name)
             .map(|log| log.lock().events.clone())
+            .unwrap_or_default()
+    }
+
+    /// Output of the server process of the latest connection.
+    pub async fn console(&self, server_name: &str) -> Vec<ConsoleLine> {
+        let state = self.state.lock().await;
+        state
+            .logs
+            .get(server_name)
+            .map(|log| log.lock().console.iter().cloned().collect())
             .unwrap_or_default()
     }
 
@@ -821,6 +928,14 @@ async fn discover<T>(
     match timeout(limit, request).await {
         Ok(result) => result.map_err(|error| ProtocolError::Request(error.to_string())),
         Err(_) => Err(ProtocolError::RequestTimeout(limit.as_millis() as u64)),
+    }
+}
+
+fn last_output(output: &str) -> String {
+    if output.trim().is_empty() {
+        ", without printing a reason".to_owned()
+    } else {
+        format!(". Its last output was:\n{output}")
     }
 }
 
