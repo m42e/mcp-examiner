@@ -64,6 +64,7 @@ import { NoticeToast } from "./components/shell/NoticeToast";
 import { ProblemBanner } from "./components/primitives/ProblemBanner";
 import { ServerDialog } from "./components/dialogs/ServerDialog";
 import { SecretsDialog } from "./components/dialogs/SecretsDialog";
+import { ConfirmDialog } from "./components/dialogs/ConfirmDialog";
 import { TrustDialog } from "./components/dialogs/TrustDialog";
 import { ResolutionDialog } from "./components/dialogs/ResolutionDialog";
 import { ImportDialog } from "./components/dialogs/ImportDialog";
@@ -1083,6 +1084,7 @@ function App() {
           onDismiss={() => setNotice(null)}
         />
       )}
+      <ConfirmDialog />
     </>
   );
 }

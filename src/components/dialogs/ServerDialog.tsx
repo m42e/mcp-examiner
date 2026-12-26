@@ -3,6 +3,7 @@ import { AlertTriangle, LoaderCircle, Save, X } from "lucide-react";
 import type { SecretSummary, TransportConfig } from "../../contracts";
 import { isUnsupported, type ServerDraft, type ServerEditorState } from "../../lib/profile";
 import { KeyValueEditor } from "../primitives/KeyValueEditor";
+import { confirmAction } from "../../lib/confirm";
 import { errorText } from "../../lib/errors";
 
 const transportOptions: [TransportConfig["type"], string][] = [
@@ -35,8 +36,11 @@ export function ServerDialog({
   const hasUnsavedChanges = JSON.stringify(draft) !== initialDraft.current;
   const update = (patch: Partial<ServerDraft>) => onChange({ ...state, draft: { ...draft, ...patch } });
   const remote = draft.transportType !== "stdio";
-  const requestClose = () => {
-    if (hasUnsavedChanges && !window.confirm("Discard unsaved server changes?")) return;
+  const requestClose = async () => {
+    if (hasUnsavedChanges && !(await confirmAction({
+      title: "Discard unsaved server changes?",
+      action: "Discard",
+    }))) return;
     onClose();
   };
 
@@ -44,7 +48,7 @@ export function ServerDialog({
     function closeOnEscape(event: KeyboardEvent) {
       if (event.key !== "Escape") return;
       event.preventDefault();
-      requestClose();
+      void requestClose();
     }
 
     document.addEventListener("keydown", closeOnEscape);
@@ -72,7 +76,7 @@ export function ServerDialog({
             <span className="eyebrow">Server configuration</span>
             <h2 id="server-dialog-title">{state.originalName ? "Edit MCP server" : "Add MCP server"}</h2>
           </div>
-          <button className="icon-button" type="button" onClick={requestClose} aria-label="Close"><X size={18} /></button>
+          <button className="icon-button" type="button" onClick={() => void requestClose()} aria-label="Close"><X size={18} /></button>
         </header>
 
         <div className="server-form">
@@ -117,7 +121,7 @@ export function ServerDialog({
 
         {error && <div className="import-message import-error"><AlertTriangle size={15} /><span>{error}</span></div>}
         <footer className="dialog-footer">
-          <button className="text-button" type="button" onClick={requestClose}>Cancel</button>
+          <button className="text-button" type="button" onClick={() => void requestClose()}>Cancel</button>
           <button className="primary-button" type="submit" disabled={saving}>{saving ? <LoaderCircle className="spin" size={15} /> : <Save size={15} />} {saving ? "Saving" : "Save server"}</button>
         </footer>
       </form>

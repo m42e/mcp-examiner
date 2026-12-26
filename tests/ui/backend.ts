@@ -48,6 +48,8 @@ export async function mockBackend(page: Page, { configs = {}, commands = {} }: B
       callBackend: (command: string, args: unknown) => Promise<{ value?: unknown; error?: unknown }>;
       __TAURI_INTERNALS__: unknown;
     };
+    // Tauri replaces it with an asynchronous function, whose result is truthy.
+    window.confirm = () => { throw new Error("Use confirmAction instead of window.confirm"); };
     runtime.__TAURI_INTERNALS__ = {
       transformCallback: () => 1,
       unregisterCallback: () => undefined,

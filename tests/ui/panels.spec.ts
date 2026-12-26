@@ -120,3 +120,21 @@ test("sends optional arguments only when they are set", async ({ page }) => {
   await page.locator(".schema-editor").getByRole("button", { name: "Formatted" }).click();
   await expect(page.getByRole("textbox", { name: /^query/ })).toHaveValue("dogs");
 });
+
+test("does not delete a secret before it is confirmed", async ({ page }) => {
+  const deleted: unknown[] = [];
+  await mockBackend(page, {
+    commands: {
+      list_secrets: () => [{ id: "token", label: "Token", available: true }],
+      delete_secret: ({ id }) => { deleted.push(id); return null; },
+    },
+  });
+  await page.getByRole("button", { name: "Manage secrets" }).click();
+  const remove = page.getByRole("button", { name: "Delete Token" });
+  await remove.click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Cancel" }).click();
+  expect(deleted).toEqual([]);
+  await remove.click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
+  await expect.poll(() => deleted).toEqual(["token"]);
+});

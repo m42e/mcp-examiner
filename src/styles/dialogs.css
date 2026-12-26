@@ -216,6 +216,27 @@
   width: min(460px, 100%);
 }
 
+.confirm-copy {
+  padding: 22px 20px;
+}
+
+.confirm-copy h2,
+.confirm-copy p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.confirm-copy h2 {
+  font-size: 15px;
+}
+
+.confirm-copy p {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .trust-details {
   display: grid;
   gap: 14px;

@@ -82,16 +82,19 @@ test("keeps the server editor scrollable and confirms abandoning changes", async
   expect(formMetrics.scrollHeight).toBeGreaterThan(formMetrics.clientHeight);
 
   await serverDialog.getByLabel("Name", { exact: true }).fill("unfinished-server");
-  page.once("dialog", (dialog) => {
-    expect(dialog.type()).toBe("confirm");
-    expect(dialog.message()).toContain("Discard unsaved server changes");
-    void dialog.dismiss();
-  });
+  const question = page.getByRole("alertdialog", { name: "Discard unsaved server changes?" });
   await serverDialog.getByRole("button", { name: "Cancel" }).click();
+  await question.getByRole("button", { name: "Cancel" }).click();
   await expect(serverDialog).toBeVisible();
 
-  page.once("dialog", (dialog) => void dialog.accept());
+  // Escape only answers the question, and leaves the editor open.
   await page.keyboard.press("Escape");
+  await expect(question).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(question).toHaveCount(0);
+  await expect(serverDialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await question.getByRole("button", { name: "Discard" }).click();
   await expect(serverDialog).toHaveCount(0);
 });
 
@@ -799,12 +802,12 @@ test("imports, connects, and exercises manual server primitives", async ({ page 
   await expect(oauthRow).toContainText("OAuth token stored");
   await expect(oauthRow).toContainText("Dynamic client registered");
   await expect(oauthRow).not.toContainText("oauth-token-value");
-  page.once("dialog", (dialog) => void dialog.accept());
   await oauthRow.getByRole("button", { name: "Delete OAuth token for fixture-oauth" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
   await expect(oauthRow).not.toContainText("OAuth token stored");
   await expect(oauthRow).toContainText("Dynamic client registered");
-  page.once("dialog", (dialog) => void dialog.accept());
   await oauthRow.getByRole("button", { name: "Delete dynamic client for fixture-oauth" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
   await expect(oauthRow).toHaveCount(0);
   await secretsDialog.getByRole("button", { name: "Close" }).click();
   await page.getByRole("button", { name: "Manage secrets" }).click();
@@ -822,8 +825,8 @@ test("imports, connects, and exercises manual server primitives", async ({ page 
   await managedSecrets.getByLabel("Replacement value").fill("replacement-secret");
   await managedSecrets.getByRole("button", { name: "Save secret" }).click();
   await expect(releaseRow.getByText("********", { exact: true })).toBeVisible();
-  page.once("dialog", (dialog) => void dialog.accept());
   await releaseRow.getByRole("button", { name: "Delete Release token" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
   await expect(releaseRow).toHaveCount(0);
   await managedSecrets.getByRole("button", { name: "Close" }).click();
   await expect(page.getByRole("heading", { name: "Echo" })).toBeVisible();

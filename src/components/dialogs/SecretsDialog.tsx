@@ -3,6 +3,7 @@ import { AlertTriangle, Eye, EyeOff, KeyRound, LoaderCircle, Pencil, Plus, Save,
 import { invoke } from "@tauri-apps/api/core";
 import type { OAuthCredentialSummary, SecretSummary } from "../../contracts";
 import { isTauriRuntime } from "../../lib/tauri";
+import { confirmAction } from "../../lib/confirm";
 import { errorText } from "../../lib/errors";
 
 type SecretEditorState = {
@@ -76,7 +77,11 @@ export function SecretsDialog({
   }
 
   async function deleteSecret(secret: SecretSummary) {
-    if (!window.confirm(`Delete the managed secret '${secret.label}'?`)) return;
+    if (!(await confirmAction({
+      title: `Delete the managed secret '${secret.label}'?`,
+      message: "Servers that refer to it cannot connect until you enter it again.",
+      action: "Delete",
+    }))) return;
     setBusy(true);
     setFormError(null);
     try {
@@ -114,7 +119,10 @@ export function SecretsDialog({
   }
 
   async function deleteOAuthToken(credential: OAuthCredentialSummary) {
-    if (!window.confirm(`Delete the stored OAuth token for '${credential.serverName}'?`)) return;
+    if (!(await confirmAction({
+      title: `Delete the stored OAuth token for '${credential.serverName}'?`,
+      action: "Delete",
+    }))) return;
     setBusy(true);
     setFormError(null);
     try {
@@ -128,7 +136,11 @@ export function SecretsDialog({
   }
 
   async function deleteDynamicClient(credential: OAuthCredentialSummary) {
-    if (!window.confirm(`Delete the dynamic OAuth client for '${credential.serverName}'? This also deletes its stored OAuth token.`)) return;
+    if (!(await confirmAction({
+      title: `Delete the dynamic OAuth client for '${credential.serverName}'?`,
+      message: "This also deletes its stored OAuth token.",
+      action: "Delete",
+    }))) return;
     setBusy(true);
     setFormError(null);
     try {
