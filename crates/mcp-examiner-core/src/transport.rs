@@ -195,6 +195,17 @@ impl TransportRecorder {
         }
     }
 
+    /// The response has already started, so its status does not show this.
+    fn record_stream_error(&self, index: usize, error: &SseError) {
+        let mut state = self.state.lock().expect("transport recorder poisoned");
+        let error = state
+            .redactor
+            .redact_text(&format!("the event stream was interrupted: {error}"));
+        if let Some(observation) = state.observations.get_mut(index) {
+            observation.error = Some(error);
+        }
+    }
+
     fn record_sse_event(&self, index: usize, event: &Sse) {
         let event = serde_json::json!({
             "event": event.event,
@@ -368,8 +379,9 @@ fn observe_sse_stream(
     index: usize,
 ) -> BoxStream<'static, Result<Sse, SseError>> {
     Box::pin(stream.map(move |result| {
-        if let Ok(event) = &result {
-            recorder.record_sse_event(index, event);
+        match &result {
+            Ok(event) => recorder.record_sse_event(index, event),
+            Err(error) => recorder.record_stream_error(index, error),
         }
         result
     }))

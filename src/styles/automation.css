@@ -49,6 +49,7 @@
 .direction-clientToServer { color: #a36a16; }
 .direction-serverToClient { color: #28755b; }
 .direction-internal { color: #59665b; }
+.protocol-events summary .network-failed { color: #a24834; }
 .protocol-events pre { max-height: 320px; overflow: auto; margin: 0; padding: 12px; color: #e5e9e1; background: #20241f; font-size: 10px; }
 
 .network-evidence {

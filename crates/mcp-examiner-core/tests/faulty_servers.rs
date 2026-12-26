@@ -446,3 +446,32 @@ calls:
     let stored = serde_json::to_string(&result.calls[1]).unwrap();
     assert!(!stored.contains("abc123"), "{stored}");
 }
+
+#[tokio::test]
+async fn records_an_interrupted_event_stream() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = vec![0; 64 * 1024];
+            let _ = stream.read(&mut request).await;
+            // Closes the connection long before the announced end.
+            let response = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 9999\r\n\r\n: hello\n\n";
+            let _ = stream.write_all(response.as_bytes()).await;
+        }
+    });
+    let manager = SessionManager::default();
+    let result = promptly(manager.connect(&profile("cut", http_transport(url), Some(500)))).await;
+    server.abort();
+    assert!(result.is_err());
+    let observations = manager.http_observations("cut").await;
+    assert_eq!(observations[0].status, Some(200));
+    assert!(
+        observations[0]
+            .error
+            .as_ref()
+            .is_some_and(|error| error.contains("interrupted")),
+        "{observations:?}"
+    );
+}

@@ -53,7 +53,9 @@ export function NetworkPanel({
                 <span>#{event.sequence}</span>
                 <small>{event.elapsedMs} ms</small>
                 <b>{event.method}</b>
-                <code>{event.status ?? event.responseKind ?? "error"} / {event.url}</code>
+                <code className={event.error ? "network-failed" : ""}>
+                  {event.status ?? event.responseKind ?? "error"}{event.error && event.status != null && " failed"} / {event.url}
+                </code>
               </summary>
               <div className="network-evidence">
                 <section>
@@ -67,8 +69,8 @@ export function NetworkPanel({
                 <section>
                   <h3>
                     Response
-                    {event.status !== null && ` / HTTP ${event.status}`}
-                    {event.durationMs !== null && ` / ${event.durationMs} ms`}
+                    {event.status != null && ` / HTTP ${event.status}`}
+                    {event.durationMs != null && ` / ${event.durationMs} ms`}
                   </h3>
                   <details className="network-headers">
                     <summary>Headers</summary>
