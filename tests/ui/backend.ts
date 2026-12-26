@@ -25,7 +25,7 @@ const defaults: Record<string, (args: Args) => unknown> = {
   validate_test_set: () => 1,
 };
 
-/** Replaces the Tauri backend and opens the app. A handler rejects by throwing a string. */
+/** Replaces the Tauri backend and opens the app. A handler rejects by throwing a string or an error report. */
 export async function mockBackend(page: Page, { configs = {}, commands = {} }: Backend) {
   await page.exposeFunction("callBackend", async (command: string, args: Args) => {
     try {

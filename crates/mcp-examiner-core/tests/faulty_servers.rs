@@ -9,13 +9,14 @@ use std::{
 };
 
 use mcp_examiner_core::{
-    ConfigSourceKind, ConsoleSource, FORMAT_VERSION, ProfileSource, ProtocolSelection,
-    ResolutionContext, RunStatus, ServerProfile, SessionManager, TransportConfig, parse_test_set,
-    protocol::ProtocolError, render_html_report, run_test_set,
+    ConfigSourceKind, ConsoleSource, ErrorKind, ErrorReport, FORMAT_VERSION, ProfileSource,
+    ProtocolSelection, ResolutionContext, RunStatus, ServerProfile, SessionManager,
+    TransportConfig, parse_test_set, protocol::ProtocolError, render_html_report, run_test_set,
 };
 use serde_json::{Value, json};
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::TcpListener,
     process::{Child, Command},
     time::{sleep, timeout},
 };
@@ -57,6 +58,14 @@ fn stdio(name: &str, timeout_ms: Option<u64>, env: &[(&str, &str)]) -> ServerPro
         env_file: None,
     };
     profile(name, transport, timeout_ms)
+}
+
+fn http_transport(url: String) -> TransportConfig {
+    TransportConfig::Http {
+        url,
+        headers: BTreeMap::new(),
+        oauth: None,
+    }
 }
 
 async fn http(name: &str, timeout_ms: Option<u64>) -> (ServerProfile, Child) {
@@ -234,8 +243,8 @@ async fn cancelling_a_test_run_skips_the_remaining_calls() {
     .await;
     assert_eq!(result.status, RunStatus::Error);
     assert_eq!((result.summary.passed, result.summary.errors), (1, 2));
-    assert_eq!(result.calls[1].error.as_deref(), Some("cancelled"));
-    assert!(result.calls[2].error.as_ref().unwrap().contains("not run"));
+    assert_eq!(result.calls[1].error.as_deref(), Some("Cancelled"));
+    assert!(result.calls[2].error.as_ref().unwrap().contains("Not run"));
     assert!(result.shutdown_error.is_none());
 }
 
@@ -259,7 +268,7 @@ async fn failed_connections_are_part_of_the_result() {
     assert!(result.connection_error.is_some());
     assert_eq!(result.calls.len(), result.summary.errors);
     assert_eq!(result.protocol_events[0].method, "session/connect");
-    assert!(result.protocol_events[0].payload["error"].is_string());
+    assert!(result.protocol_events[0].payload["error"]["summary"].is_string());
     assert!(result.http_observations[0].error.is_some());
     assert!(render_html_report(&result).contains("Could not connect"));
 }
@@ -276,6 +285,7 @@ async fn explains_a_server_that_ends_during_startup() {
     let error = promptly(manager.connect(&profile))
         .await
         .unwrap_err()
+        .report()
         .to_string();
     assert!(error.contains("exit code 3"), "{error}");
     assert!(error.contains("FATAL: "), "{error}");
@@ -295,6 +305,7 @@ async fn explains_a_server_that_ends_during_a_call() {
     let error = promptly(call(&manager, "crash", "crash"))
         .await
         .unwrap_err()
+        .report()
         .to_string();
     assert!(error.contains("exit code 4"), "{error}");
     assert!(error.contains("ready\nout of cheese"), "{error}");
@@ -305,7 +316,7 @@ async fn explains_a_server_that_ends_during_a_call() {
         .connect(&stdio("crash", None, &[("CRASH", "again")]))
         .await
         .unwrap_err();
-    assert!(!error.to_string().contains("out of cheese"));
+    assert!(!error.report().to_string().contains("out of cheese"));
 }
 
 #[tokio::test]
@@ -320,4 +331,82 @@ async fn names_a_command_that_cannot_be_started() {
         .await
         .unwrap_err();
     assert!(error.to_string().contains("no-such-mcp-server"));
+}
+
+/// Connects to a server that gives the same response to every request.
+async fn error_for_response(status: &str, content_type: &str, body: &str) -> ErrorReport {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let response = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let server = tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = vec![0; 64 * 1024];
+            let _ = stream.read(&mut request).await;
+            let _ = stream.write_all(response.as_bytes()).await;
+        }
+    });
+    let manager = SessionManager::default();
+    let error = promptly(manager.connect(&profile("http", http_transport(url), None)))
+        .await
+        .unwrap_err()
+        .report();
+    let observations = manager.http_observations("http").await;
+    assert_eq!(
+        observations[0]
+            .status
+            .map(|code| code.to_string())
+            .as_deref(),
+        status.get(..3)
+    );
+    assert!(observations[0].duration_ms.is_some());
+    assert!(
+        observations[0]
+            .response_body
+            .as_ref()
+            .is_some_and(|recorded| recorded.to_string().contains(body)),
+        "{observations:?}"
+    );
+    server.abort();
+    error
+}
+
+#[tokio::test]
+async fn explains_http_errors() {
+    let error = error_for_response("500 Internal Server Error", "text/plain", "db down").await;
+    assert_eq!(error.kind, ErrorKind::Http);
+    assert_eq!(
+        error.summary,
+        "The server answered with HTTP 500 Internal Server Error"
+    );
+    assert!(error.details.unwrap().contains("db down"));
+
+    let error = error_for_response("200 OK", "text/html", "<h1>Welcome</h1>").await;
+    assert_eq!(error.kind, ErrorKind::Http);
+    assert!(error.summary.contains("text/html"), "{error}");
+
+    // This used to wait for an answer that could not come.
+    let error = error_for_response("200 OK", "application/json", "nonsense").await;
+    assert!(error.summary.contains("not a JSON-RPC message"), "{error}");
+    assert!(error.details.unwrap().contains("nonsense"));
+}
+
+#[tokio::test]
+async fn explains_a_refused_connection_once() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let transport = http_transport(format!("http://{address}/mcp?key=private"));
+    let error = SessionManager::default()
+        .connect(&profile("refused", transport, None))
+        .await
+        .unwrap_err()
+        .report();
+    assert_eq!(error.kind, ErrorKind::Network);
+    assert_eq!(error.summary, format!("{address} refused the connection"));
+    assert!(!error.to_string().contains("rmcp"), "{error}");
+    assert!(!error.to_string().contains("private"), "{error}");
 }

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { errorText } from "../../lib/errors";
 
 type JsonRpcId = string | number | null;
 
@@ -316,7 +317,7 @@ export function McpAppPreview({
             postError(source, id, `Unsupported MCP App method: ${method}`, -32601);
         }
       } catch (error) {
-        postError(source, id, String(error), -32000);
+        postError(source, id, errorText(error), -32000);
       }
     }
 

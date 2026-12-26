@@ -60,6 +60,8 @@ The **Protocol** tab is transport-independent. It lists ordered semantic lifecyc
 
 The **Console** tab shows what a local server prints to standard error, how its process ended, and the current connection error. It updates while the server is running, keeps the last 2000 lines, and stays available after the connection failed or ended. Known secrets are redacted. A failed connection can be retried after correcting the profile, resolving an input, or completing OAuth.
 
+Errors name what went wrong, followed by a suggestion and the technical details, such as the response body or the last output of the process. The **Network** tab lists the HTTP status, the time until the response, and the body of unexpected responses.
+
 ## Timeouts and cancelling
 
 The **Timeout** of a server limits the connection handshake, each discovery list, and each tool, resource, or prompt request. Progress notifications from the server restart the limit. Without a configured timeout, connecting is limited to 60 seconds and a request to 5 minutes.

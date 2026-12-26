@@ -193,7 +193,7 @@ where
             result.server_snapshot = Some(snapshot);
         }
         Err(error) => {
-            let error = redactor.redact_text(&error.to_string());
+            let error = error.report().redacted(&redactor).to_string();
             progress(RunProgress::ConnectionFailed {
                 error: error.clone(),
             });
@@ -208,7 +208,7 @@ where
                         offset + 1,
                         call,
                         &mut redactor,
-                        "not run because the connection failed",
+                        "Not run because the connection failed",
                     )
                 })
                 .collect();
@@ -229,7 +229,7 @@ where
         let definition = redacted_definition(call, &mut redactor);
         let call_started = Instant::now();
         let response = if operation.is_cancelled() {
-            Err("not run because the test run was cancelled".to_owned())
+            Err("Not run because the test run was cancelled".to_owned())
         } else {
             execute_call(sessions, &profile.name, call).await
         };
@@ -333,17 +333,17 @@ async fn execute_call(
         } => sessions
             .call_tool(server_name, name, Value::Object(arguments.clone()))
             .await
-            .map_err(|error| error.to_string()),
+            .map_err(|error| error.report().to_string()),
         TestCall::ReadResource { uri, .. } => sessions
             .read_resource(server_name, uri)
             .await
-            .map_err(|error| error.to_string()),
+            .map_err(|error| error.report().to_string()),
         TestCall::GetPrompt {
             name, arguments, ..
         } => sessions
             .get_prompt(server_name, name, Value::Object(arguments.clone()))
             .await
-            .map_err(|error| error.to_string()),
+            .map_err(|error| error.report().to_string()),
     }
 }
 

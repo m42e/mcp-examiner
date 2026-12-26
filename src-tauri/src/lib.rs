@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use mcp_examiner_core::{
-    AppInfo, ConfigSourceKind, ConfigUpdateRequest, ConnectionSnapshot, ConsoleLine,
-    HttpObservation, ImportResult, OAuthCredentialStore, ProtocolEvent, Redactor,
+    AppInfo, ConfigSourceKind, ConfigUpdateRequest, ConnectionSnapshot, ConsoleLine, ErrorReport,
+    HttpObservation, ImportResult, OAuthCredentialStore, ProtocolError, ProtocolEvent, Redactor,
     ResolutionContext, RunProgress, ServerProfile, SessionManager, TestRunResult, TransportConfig,
     import_config, parse_test_set, render_html_report, render_yaml_report, resolve_profile,
     run_test_set_with_oauth_store, save_config,
@@ -202,7 +202,7 @@ async fn run_automated_test(
     request: AutomatedRunRequest,
     on_progress: Channel<RunProgress>,
     sessions: State<'_, SessionManager>,
-) -> Result<AutomatedRunResponse, String> {
+) -> Result<AutomatedRunResponse, ErrorReport> {
     let test_set = parse_test_set(&request.content).map_err(|error| error.to_string())?;
     let mut context = ResolutionContext::from_process();
     if let Some(request_context) = request.context {
@@ -218,7 +218,7 @@ async fn run_automated_test(
         | TransportConfig::Sse { .. }
         | TransportConfig::Auto { .. } => {
             let resolved_profile =
-                resolve_profile(&request.profile, &context).map_err(|error| error.to_string())?;
+                resolve_profile(&request.profile, &context).map_err(ProtocolError::from)?;
             Some(Arc::new(secrets::oauth_store(&resolved_profile)?) as Arc<dyn OAuthCredentialStore>)
         }
         _ => None,
@@ -275,7 +275,7 @@ async fn connect_server(
     profile: ServerProfile,
     context: Option<ResolutionContext>,
     sessions: State<'_, SessionManager>,
-) -> Result<ConnectionSnapshot, String> {
+) -> Result<ConnectionSnapshot, ErrorReport> {
     eprintln!(
         "MCP Examiner: connecting '{}' with {:?}",
         profile.name, profile.protocol
@@ -291,7 +291,7 @@ async fn connect_server(
     secrets::hydrate_context(&profile, &mut resolved_context);
     let redactor = Redactor::for_connection(&profile, &resolved_context);
     let resolved_profile =
-        resolve_profile(&profile, &resolved_context).map_err(|error| error.to_string())?;
+        resolve_profile(&profile, &resolved_context).map_err(ProtocolError::from)?;
     let oauth_store = match &resolved_profile.transport {
         TransportConfig::Http { .. }
         | TransportConfig::Sse { .. }
@@ -312,10 +312,10 @@ async fn connect_server(
             Ok(snapshot)
         }
         Err(error) => {
-            let error = redactor.redact_text(&error.to_string());
+            let error = error.report().redacted(&redactor);
             eprintln!(
-                "MCP Examiner: connection '{}' failed: {error}",
-                profile.name
+                "MCP Examiner: connection '{}' failed: {}",
+                profile.name, error.summary
             );
             Err(error)
         }
@@ -328,7 +328,7 @@ async fn oauth_login(
     request: OAuthLoginRequest,
     oauth_logins: State<'_, oauth::OAuthLoginState>,
     sessions: State<'_, SessionManager>,
-) -> Result<(), String> {
+) -> Result<(), ErrorReport> {
     let mut context = ResolutionContext::from_process();
     if let Some(request_context) = request.context {
         if request_context.workspace_folder.is_some() {
@@ -338,12 +338,9 @@ async fn oauth_login(
         context.inputs = request_context.inputs;
     }
     secrets::hydrate_context(&request.profile, &mut context);
-    let profile = resolve_profile(&request.profile, &context).map_err(|error| error.to_string())?;
+    let profile = resolve_profile(&request.profile, &context).map_err(ProtocolError::from)?;
     if !profile.trusted {
-        return Err(format!(
-            "server profile '{}' has not been trusted",
-            profile.name
-        ));
+        return Err(ProtocolError::UntrustedProfile(profile.name).into());
     }
     let redactor = Redactor::for_connection(&profile, &context);
     let server_name = profile.name.clone();
@@ -360,7 +357,7 @@ async fn oauth_login(
     )
     .await;
     oauth_logins.finish(&server_name)?;
-    result.map_err(|error| redactor.redact_text(&error))
+    result.map_err(|error| error.redacted(&redactor))
 }
 
 #[tauri::command]
@@ -375,22 +372,22 @@ fn oauth_cancel(
 async fn call_tool(
     request: ToolCallRequest,
     sessions: State<'_, SessionManager>,
-) -> Result<Value, String> {
+) -> Result<Value, ErrorReport> {
     sessions
         .call_tool(&request.server_name, &request.tool_name, request.arguments)
         .await
-        .map_err(|error| error.to_string())
+        .map_err(ErrorReport::from)
 }
 
 #[tauri::command]
 async fn disconnect_server(
     request: DisconnectRequest,
     sessions: State<'_, SessionManager>,
-) -> Result<(), String> {
+) -> Result<(), ErrorReport> {
     sessions
         .disconnect(&request.server_name)
         .await
-        .map_err(|error| error.to_string())
+        .map_err(ErrorReport::from)
 }
 
 /// Cancels the connection attempt, requests, or test run of a server.
@@ -427,18 +424,18 @@ async fn server_console(
 async fn read_resource(
     request: ResourceReadRequest,
     sessions: State<'_, SessionManager>,
-) -> Result<Value, String> {
+) -> Result<Value, ErrorReport> {
     sessions
         .read_resource(&request.server_name, &request.uri)
         .await
-        .map_err(|error| error.to_string())
+        .map_err(ErrorReport::from)
 }
 
 #[tauri::command]
 async fn get_prompt(
     request: PromptGetRequest,
     sessions: State<'_, SessionManager>,
-) -> Result<Value, String> {
+) -> Result<Value, ErrorReport> {
     sessions
         .get_prompt(
             &request.server_name,
@@ -446,7 +443,7 @@ async fn get_prompt(
             request.arguments,
         )
         .await
-        .map_err(|error| error.to_string())
+        .map_err(ErrorReport::from)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

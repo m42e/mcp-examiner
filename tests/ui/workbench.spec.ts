@@ -192,11 +192,11 @@ test("offers OAuth login only after the MCP server requires authorization", asyn
           };
         }
         if (command === "connect_server") {
-          throw new Error("OAuth login required for MCP server");
+          throw { kind: "authorizationRequired", summary: "The server requires an OAuth login", hint: null, details: null };
         }
         if (command === "oauth_login") {
           await new Promise<void>((_, reject) => {
-            runtime.__cancelOAuthLogin = () => reject(new Error("OAuth login cancelled."));
+            runtime.__cancelOAuthLogin = () => reject({ kind: "cancelled", summary: "The OAuth login was cancelled", hint: null, details: null });
           });
         }
         if (command === "oauth_cancel") {
@@ -490,7 +490,12 @@ test("imports, connects, and exercises manual server primitives", async ({ page 
         if (command === "connect_server") {
           if (failNextConnection) {
             failNextConnection = false;
-            throw new Error("MCP connection failed: automatic discovery failed (modern transport returned HTTP 404 Not Found while requesting server/discover); legacy fallback failed (legacy transport returned HTTP 404 Not Found while sending initialize request)");
+            throw {
+              kind: "http",
+              summary: "The server answered with HTTP 404 Not Found",
+              hint: "Check the path of the URL.",
+              details: "server/discover: HTTP 404\ninitialize: HTTP 404",
+            };
           }
           const context = args?.context as { inputs?: Record<string, string> } | undefined;
           if (context?.inputs?.["api-token"] !== "test-secret") {
@@ -1059,10 +1064,10 @@ test("imports, connects, and exercises manual server primitives", async ({ page 
   await page.evaluate(() => window.failNextConnection());
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   const connectionToast = page.getByRole("alert");
-  await expect(connectionToast).toContainText("automatic discovery failed");
+  await expect(connectionToast).toContainText("HTTP 404 Not Found");
   await connectionToast.getByRole("button", { name: "Dismiss message" }).click();
   await expect(connectionToast).toHaveCount(0);
   await page.getByRole("button", { name: "Console" }).click();
-  await expect(page.getByRole("alert")).toContainText("MCP connection failed: automatic discovery failed");
-  await expect(page.locator(".console-error pre")).toContainText("legacy fallback failed");
+  await expect(page.getByRole("alert")).toContainText("The server answered with HTTP 404 Not Found");
+  await expect(page.locator(".console-error pre")).toContainText("server/discover: HTTP 404");
 });

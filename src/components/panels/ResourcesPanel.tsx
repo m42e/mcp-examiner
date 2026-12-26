@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { Braces, FolderOpen, LoaderCircle } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
-import type { ResourceSummary, ResourceTemplateSummary } from "../../contracts";
+import type { ResourceSummary, ResourceTemplateSummary, ErrorReport } from "../../contracts";
+import { errorReport } from "../../lib/errors";
+import { ErrorMessage } from "../primitives/ErrorMessage";
 import { getMcpAppResource, McpAppPreview } from "./McpAppPreview";
 import { CancelButton } from "../primitives/CancelButton";
 import { ResultViewer } from "../primitives/ResultViewer";
@@ -24,7 +26,7 @@ export function ResourcesPanel({
   const [selectedTarget, setSelectedTarget] = useState(firstTarget);
   const [uri, setUri] = useState(firstTarget);
   const [result, setResult] = useState<unknown | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ErrorReport | null>(null);
   const [isReading, setIsReading] = useState(false);
 
   useEffect(() => {
@@ -57,7 +59,7 @@ export function ResourcesPanel({
       setResult(output);
       await onActivity();
     } catch (readError) {
-      setError(String(readError));
+      setError(errorReport(readError));
     } finally {
       setIsReading(false);
     }
@@ -174,7 +176,7 @@ export function ResourcesPanel({
           <section className={`tool-result ${error ? "tool-result-error" : ""}`}>
             <span>{error ? "Error" : "Contents"}</span>
             {error ? (
-              <pre>{error}</pre>
+              <ErrorMessage error={error} />
             ) : appResource !== null ? (
               <McpAppPreview
                 resource={appResource}

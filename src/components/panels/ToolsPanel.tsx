@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { ArrowDownAZ, LoaderCircle, Maximize2, Minimize2, Play, Search, WrapText, Wrench } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
-import type { ToolSummary } from "../../contracts";
+import type { ToolSummary, ErrorReport } from "../../contracts";
+import { errorReport } from "../../lib/errors";
+import { ErrorMessage } from "../primitives/ErrorMessage";
 import { schemaObjectInitial } from "../../lib/schema";
 import { CancelButton } from "../primitives/CancelButton";
 import { MarkdownText } from "../primitives/MarkdownText";
@@ -35,7 +37,7 @@ export function ToolsPanel({
   const [schemaExpanded, setSchemaExpanded] = useState(false);
   const [schemaWrapped, setSchemaWrapped] = useState(false);
   const [result, setResult] = useState<unknown | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ErrorReport | null>(null);
   const [isRunning, setIsRunning] = useState(false);
 
   useEffect(() => {
@@ -95,7 +97,7 @@ export function ToolsPanel({
       setResult(output);
       await onActivity();
     } catch (toolError) {
-      setError(String(toolError));
+      setError(errorReport(toolError));
     } finally {
       setIsRunning(false);
     }
@@ -283,7 +285,7 @@ export function ToolsPanel({
         {(result !== null || error) && (
           <section className={`tool-result ${error ? "tool-result-error" : ""}`}>
             <span>{error ? "Error" : "Result"}</span>
-            {error ? <pre>{error}</pre> : <ResultViewer value={result} />}
+            {error ? <ErrorMessage error={error} /> : <ResultViewer value={result} />}
           </section>
         )}
       </section>

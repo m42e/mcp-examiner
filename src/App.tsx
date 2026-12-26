@@ -12,6 +12,7 @@ import type {
   RecentConfig,
   ServerProfile,
   SecretSummary,
+  ErrorReport,
 } from "./contracts";
 import {
   draftProfile,
@@ -36,7 +37,7 @@ import {
 } from "./lib/run";
 import { discoveryErrorsForTab, discoveryErrorTitle } from "./lib/discovery";
 import { importNotice, type Notice } from "./lib/notice";
-import { isCancelled } from "./lib/requests";
+import { errorReport, errorText, isAuthorizationRequired, isCancelled } from "./lib/errors";
 import { isTauriRuntime } from "./lib/tauri";
 import type { TabId } from "./lib/tabs";
 import { EmptyWorkspace } from "./components/shell/EmptyWorkspace";
@@ -90,16 +91,6 @@ const emptyTestDocument: TestDocument = { content: "", path: null };
 const recentConfigsStorageKey = "mcp-examiner.recent-configs";
 const fontScaleStorageKey = "mcp-examiner.font-scale";
 const maxRecentConfigs = 8;
-const oauthAuthorizationRequiredMessage = "OAuth login required for MCP server";
-const oauthLoginCancelledMessage = "OAuth login cancelled";
-
-function isOAuthAuthorizationRequired(error: unknown) {
-  return String(error).includes(oauthAuthorizationRequiredMessage);
-}
-
-function isOAuthLoginCancelled(error: unknown) {
-  return String(error).includes(oauthLoginCancelledMessage);
-}
 
 function profileHasClientMetadataUrl(profile: ServerProfile) {
   if (profile.transport.type === "stdio" || profile.transport.type === "websocket") return false;
@@ -177,7 +168,7 @@ function App() {
   const [oauthRequiredNames, setOauthRequiredNames] = useState<Record<string, boolean>>({});
   const [oauthDcrFallbackInputs, setOauthDcrFallbackInputs] = useState<Record<string, Record<string, string>>>({});
   const [oauthLoginName, setOauthLoginName] = useState<string | null>(null);
-  const [connectionErrors, setConnectionErrors] = useState<Record<string, string>>({});
+  const [connectionErrors, setConnectionErrors] = useState<Record<string, ErrorReport>>({});
   const [notice, setNotice] = useState<Notice | null>(null);
   const [protocolCounts, setProtocolCounts] = useState<Record<string, number>>({});
   const [testCounts, setTestCounts] = useState<Record<string, number>>({});
@@ -198,9 +189,13 @@ function App() {
   const [showSecrets, setShowSecrets] = useState(false);
 
   function reportConnectionError(serverName: string, error: unknown) {
-    const message = String(error);
-    setConnectionErrors((current) => ({ ...current, [serverName]: message }));
-    setNotice({ level: "error", title: `Could not connect to ${serverName}`, message, serverName });
+    setConnectionErrors((current) => ({ ...current, [serverName]: errorReport(error) }));
+    setNotice({
+      level: "error",
+      title: `Could not connect to ${serverName}`,
+      message: errorText(error),
+      serverName,
+    });
   }
 
   function clearConnectionError(serverName: string) {
@@ -209,7 +204,7 @@ function App() {
   }
 
   function reportError(title: string, error: unknown) {
-    setNotice({ level: "error", title, message: String(error) });
+    setNotice({ level: "error", title, message: errorText(error) });
   }
 
   useEffect(() => {
@@ -290,7 +285,7 @@ function App() {
       setOauthCredentials(storedOauthCredentials);
       setSecretError(null);
     } catch (error) {
-      setSecretError(String(error));
+      setSecretError(errorText(error));
     }
   }
 
@@ -317,7 +312,7 @@ function App() {
       });
       setImportResult(result);
     } catch (error) {
-      setImportError(String(error));
+      setImportError(errorText(error));
     } finally {
       setIsImporting(false);
     }
@@ -336,7 +331,7 @@ function App() {
       setImportResult(null);
       setImportError(null);
     } catch (error) {
-      setImportError(String(error));
+      setImportError(errorText(error));
     }
   }
 
@@ -354,7 +349,7 @@ function App() {
       rememberRecentConfig(savedPath);
       setImportError(null);
     } catch (error) {
-      setImportError(String(error));
+      setImportError(errorText(error));
     }
   }
 
@@ -618,7 +613,7 @@ function App() {
           storedSecrets.filter((secret) => secret.available).map((secret) => secret.id),
         );
       } catch (error) {
-        setSecretError(String(error));
+        setSecretError(errorText(error));
         reportError("Could not read the stored secrets", error);
         return;
       }
@@ -709,14 +704,14 @@ function App() {
           context: { inputs },
         });
       } catch (error) {
-        if (!isOAuthAuthorizationRequired(error)) {
+        if (!isAuthorizationRequired(error)) {
           throw error;
         }
         setOauthRequiredNames((current) => ({ ...current, [profile.name]: true }));
         try {
           await loginWithOAuth(profile, inputs, useDynamicRegistration);
         } catch (loginError) {
-          if (!useDynamicRegistration && isOAuthLoginCancelled(loginError) && profileHasClientMetadataUrl(profile)) {
+          if (!useDynamicRegistration && isCancelled(loginError) && profileHasClientMetadataUrl(profile)) {
             setOauthDcrFallbackInputs((current) => ({ ...current, [profile.name]: inputs }));
           }
           throw loginError;

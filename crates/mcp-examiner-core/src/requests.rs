@@ -13,7 +13,7 @@ use rmcp::{
         GetPromptRequestParams, InputRequest, InputRequiredResult, ReadResourceRequestParams,
         Request, RequestId, ServerResult,
     },
-    service::{Peer, PeerRequestOptions, ServiceError},
+    service::{Peer, PeerRequestOptions},
 };
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
@@ -181,8 +181,8 @@ impl UserRequest {
                 serde_json::to_value(result)?
             }
             _ => {
-                return Err(ProtocolError::Request(
-                    "the server answered with an unexpected result type".to_owned(),
+                return Err(ProtocolError::protocol(
+                    "The server answered with an unexpected type of result",
                 ));
             }
         })
@@ -231,8 +231,8 @@ impl RequestChannel {
                 result => return request.result(result),
             }
         }
-        Err(ProtocolError::Request(format!(
-            "the server still required input after {MAX_INPUT_ROUNDS} rounds"
+        Err(ProtocolError::protocol(format!(
+            "The server still required input after {MAX_INPUT_ROUNDS} rounds"
         )))
     }
 
@@ -247,10 +247,10 @@ impl RequestChannel {
             .peer
             .send_cancellable_request(request, options)
             .await
-            .map_err(|error| self.request_error(error))?;
+            .map_err(ProtocolError::from)?;
         let id = handle.id.clone();
         let result = tokio::select! {
-            result = handle.await_response() => result.map_err(|error| self.request_error(error)),
+            result = handle.await_response() => result.map_err(ProtocolError::from),
             () = operation.cancelled() => {
                 self.cancel(&id).await;
                 Err(ProtocolError::Cancelled)
@@ -277,20 +277,6 @@ impl RequestChannel {
         )
         .await;
     }
-
-    fn request_error(&self, error: ServiceError) -> ProtocolError {
-        match error {
-            ServiceError::Timeout { timeout } => {
-                ProtocolError::RequestTimeout(timeout.as_millis() as u64)
-            }
-            ServiceError::McpError(error) => ProtocolError::Server {
-                code: error.code.0,
-                message: error.message.into_owned(),
-                data: error.data,
-            },
-            error => ProtocolError::Request(error.to_string()),
-        }
-    }
 }
 
 /// Answers the client-side requests a server needs before it can finish.
@@ -302,8 +288,8 @@ async fn input_responses(
     let requests = result.input_requests.unwrap_or_default();
     if requests.is_empty() {
         if result.request_state.is_none() {
-            return Err(ProtocolError::Request(
-                "the server asked for input without saying which".to_owned(),
+            return Err(ProtocolError::protocol(
+                "The server asked for input without saying which",
             ));
         }
         // The server only wants to be asked again later.
@@ -315,9 +301,8 @@ async fn input_responses(
             InputRequest::Elicitation(_) => json!({ "action": "decline" }),
             InputRequest::ListRoots(_) => json!({ "roots": [] }),
             _ => {
-                return Err(ProtocolError::Request(
-                    "the server asked the client for a model response (sampling), which MCP Examiner does not support"
-                        .to_owned(),
+                return Err(ProtocolError::protocol(
+                    "The server asked the client for a model response (sampling), which MCP Examiner does not support",
                 ));
             }
         };

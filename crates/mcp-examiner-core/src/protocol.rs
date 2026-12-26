@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     future::Future,
+    path::Path,
     sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
@@ -12,8 +13,8 @@ use rmcp::{
         Implementation, JsonObject, ProtocolVersion, ReadResourceRequestParams, Tool,
     },
     service::{
-        ClientCacheConfig, ClientInitializeError, ClientLifecycleMode, ClientServiceExt,
-        RoleClient, RunningService, ServiceError,
+        ClientCacheConfig, ClientLifecycleMode, ClientServiceExt, RoleClient, RunningService,
+        ServiceError,
     },
     transport::{
         AuthClient, StreamableHttpClientTransport,
@@ -27,9 +28,9 @@ use tokio::{process::Command, sync::Mutex, time::timeout};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    HttpObservation, OAuthCredentialStore, OAuthSnapshot, ObservableHttpClient,
-    PUBLISHED_PROTOCOL_VERSIONS, ProtocolSelection, Redactor, ResolutionContext, ResolutionError,
-    ServerProfile, TransportConfig, TransportRecorder,
+    ErrorKind, ErrorReport, HttpObservation, OAuthCredentialStore, OAuthSnapshot,
+    ObservableHttpClient, PUBLISHED_PROTOCOL_VERSIONS, ProtocolSelection, Redactor,
+    ResolutionContext, ResolutionError, ServerProfile, TransportConfig, TransportRecorder,
     oauth::authorization_manager,
     oauth::authorization_snapshot,
     process::{ProcessExit, ServerProcess},
@@ -55,72 +56,77 @@ const HTTP_TIMEOUT_MARGIN: Duration = Duration::from_millis(250);
 
 type LiveSession = RunningService<RoleClient, ClientInfo>;
 
+/// Messages are shown to users. [`ProtocolError::report`] adds hints and details.
 #[derive(Debug, Error)]
 pub enum ProtocolError {
-    #[error("server profile '{0}' has not been trusted")]
+    #[error("The server '{0}' has not been trusted")]
     UntrustedProfile(String),
-    #[error("transport '{0}' is not available in this implementation slice")]
+    #[error("The transport '{0}' is not supported yet")]
     UnsupportedTransport(String),
-    #[error("unsupported protocol revision '{0}'")]
+    #[error("Unknown protocol version '{0}'")]
     UnsupportedVersion(String),
-    #[error("environment variable '{0}' must be a string, number, boolean, or null")]
+    #[error("The environment variable '{0}' must be a string, number, boolean, or null")]
     InvalidEnvironmentValue(String),
-    #[error("invalid HTTP header name '{0}'")]
+    #[error("'{0}' is not a valid HTTP header name")]
     InvalidHeaderName(String),
-    #[error("invalid value for HTTP header '{0}'")]
+    #[error("The value of the HTTP header '{0}' is not valid")]
     InvalidHeaderValue(String),
-    #[error("could not start '{command}': {source}")]
+    #[error("Could not start '{command}': {source}")]
     Spawn {
         command: String,
         source: std::io::Error,
     },
-    #[error("the server process ended ({status}){}", last_output(output))]
+    #[error("The working directory '{0}' does not exist")]
+    MissingDirectory(String),
+    #[error("The server process ended ({status})")]
     Exited {
         status: String,
         /// The last lines of its standard error, already redacted.
         output: String,
     },
-    #[error("MCP connection failed: {0}")]
-    Connect(String),
-    #[error("OAuth login required for MCP server")]
+    #[error("{}", _0.summary)]
+    Failed(Box<ErrorReport>),
+    #[error("The server requires an OAuth login")]
     OAuthAuthorizationRequired,
-    #[error("OAuth error: {0}")]
+    #[error("The server rejected the configured credentials (HTTP 401)")]
+    RejectedCredentials,
+    #[error("OAuth failed: {0}")]
     OAuth(String),
-    #[error("automatic discovery failed ({discover}); legacy fallback failed ({legacy})")]
-    AutoFallback { discover: String, legacy: String },
-    #[error("{0}")]
-    Request(String),
-    #[error("the server returned error {code}: {message}{}", error_data(data))]
+    /// Both ways of automatic protocol negotiation failed.
+    #[error("{legacy}")]
+    AutoFallback {
+        discover: Box<ProtocolError>,
+        legacy: Box<ProtocolError>,
+    },
+    #[error("The server returned error {code}: {message}")]
     Server {
         code: i32,
         message: String,
         data: Option<Value>,
     },
-    #[error("the server did not complete the connection within {0} ms")]
+    #[error("The server did not complete the connection within {0} ms")]
     ConnectTimeout(u64),
-    #[error(
-        "the server did not answer within {0} ms; raise the timeout in the server settings if it needs longer"
-    )]
+    #[error("The server did not answer within {0} ms")]
     RequestTimeout(u64),
-    #[error("cancelled")]
+    #[error("Cancelled")]
     Cancelled,
-    #[error("the server was disconnected while the request was running")]
+    #[error("The server was disconnected while the request was running")]
     Closed,
-    #[error("server did not provide negotiated peer information")]
+    #[error("The server did not tell its negotiated protocol version")]
     MissingPeerInfo,
-    #[error("server negotiated protocol {actual}, but {expected} was requested")]
+    #[error("The server chose protocol {actual}, but {expected} was requested")]
     VersionMismatch { expected: String, actual: String },
-    #[error("server '{0}' is not connected")]
+    #[error("The server '{0}' is not connected")]
     NotConnected(String),
-    #[error("tool arguments must be a JSON object")]
+    #[error("Tool arguments must be a JSON object")]
     InvalidToolArguments,
-    #[error("prompt arguments must be a JSON object")]
+    #[error("Prompt arguments must be a JSON object")]
     InvalidPromptArguments,
-    #[error("failed to serialize MCP data: {0}")]
+    #[error("Could not process MCP data: {0}")]
     Serialization(#[from] serde_json::Error),
-    #[error("failed to stop MCP server: {0}")]
+    #[error("Could not stop the server: {0}")]
     Shutdown(String),
-    #[error(transparent)]
+    #[error("The configuration is incomplete: {0}")]
     Resolution(#[from] ResolutionError),
 }
 
@@ -274,8 +280,10 @@ impl SharedEventLog {
     /// Replaces the error of a broken connection when the reason is that the
     /// server process ended.
     async fn explain(&self, error: ProtocolError, exit: Option<&ProcessExit>) -> ProtocolError {
-        let (ProtocolError::Connect(_) | ProtocolError::Request(_), Some(exit)) = (&error, exit)
-        else {
+        // After a deliberate disconnect the process also ends.
+        let broken = !matches!(error, ProtocolError::Closed)
+            && error.report().kind == ErrorKind::ConnectionClosed;
+        let Some(exit) = exit.filter(|_| broken) else {
             return error;
         };
         match exit.within(EXIT_DETECTION_TIMEOUT).await {
@@ -314,7 +322,7 @@ impl SharedEventLog {
         self.record(
             direction,
             method,
-            &serde_json::json!({"error": error.to_string()}),
+            &serde_json::json!({"error": error.report()}),
         );
     }
 }
@@ -459,6 +467,10 @@ impl SessionManager {
                 let mut server = Command::new(command);
                 server.args(args);
                 if let Some(cwd) = cwd {
+                    // Starting the process would only report a missing file.
+                    if !Path::new(cwd).is_dir() {
+                        return Err(ProtocolError::MissingDirectory(cwd.clone()));
+                    }
                     server.current_dir(cwd);
                 }
                 debug_assert!(env_file.is_none());
@@ -492,7 +504,7 @@ impl SessionManager {
                         client_info
                             .serve_with_lifecycle(transport, lifecycle)
                             .await
-                            .map_err(connection_error)
+                            .map_err(ProtocolError::from)
                     },
                     connect_timeout + probe_timeout,
                 )
@@ -525,7 +537,7 @@ impl SessionManager {
                 let (session, control) = match connect(profile.protocol.clone()).await {
                     Ok(connected) => connected,
                     Err(ProtocolError::OAuthAuthorizationRequired) => {
-                        return Err(ProtocolError::OAuthAuthorizationRequired);
+                        return Err(login_or_rejection(&profile, headers));
                     }
                     Err(discover_error) => {
                         let ProtocolSelection::Auto { legacy_version } = &profile.protocol else {
@@ -535,10 +547,12 @@ impl SessionManager {
                             version: legacy_version.clone(),
                         };
                         connect(fallback).await.map_err(|error| match error {
-                            ProtocolError::OAuthAuthorizationRequired => error,
+                            ProtocolError::OAuthAuthorizationRequired => {
+                                login_or_rejection(&profile, headers)
+                            }
                             legacy_error => ProtocolError::AutoFallback {
-                                discover: discover_error.to_string(),
-                                legacy: legacy_error.to_string(),
+                                discover: Box::new(discover_error),
+                                legacy: Box::new(legacy_error),
                             },
                         })?
                     }
@@ -598,12 +612,12 @@ impl SessionManager {
                 {
                     Ok(tools) => tools,
                     Err(error) => {
-                        discovery_errors.insert("tools".to_owned(), error.to_string());
+                        discovery_errors.insert("tools".to_owned(), error_text(error));
                         Vec::new()
                     }
                 },
                 Err(error) => {
-                    discovery_errors.insert("tools".to_owned(), error.to_string());
+                    discovery_errors.insert("tools".to_owned(), error_text(error));
                     Vec::new()
                 }
             }
@@ -615,7 +629,7 @@ impl SessionManager {
             match discover(connect_timeout, session.list_all_resources()).await {
                 Ok(resources) => serialize_items(resources)?,
                 Err(error) => {
-                    discovery_errors.insert("resources".to_owned(), error.to_string());
+                    discovery_errors.insert("resources".to_owned(), error_text(error));
                     Vec::new()
                 }
             }
@@ -627,7 +641,7 @@ impl SessionManager {
             match discover(connect_timeout, session.list_all_resource_templates()).await {
                 Ok(templates) => serialize_items(templates)?,
                 Err(error) => {
-                    discovery_errors.insert("resourceTemplates".to_owned(), error.to_string());
+                    discovery_errors.insert("resourceTemplates".to_owned(), error_text(error));
                     Vec::new()
                 }
             }
@@ -639,7 +653,7 @@ impl SessionManager {
             match discover(connect_timeout, session.list_all_prompts()).await {
                 Ok(prompts) => serialize_items(prompts)?,
                 Err(error) => {
-                    discovery_errors.insert("prompts".to_owned(), error.to_string());
+                    discovery_errors.insert("prompts".to_owned(), error_text(error));
                     Vec::new()
                 }
             }
@@ -895,7 +909,7 @@ async fn open_http_session(
                     client_info.serve_with_lifecycle(transport, lifecycle).await
                 }
             }
-            .map_err(connection_error)
+            .map_err(ProtocolError::from)
         },
         connect_timeout,
     )
@@ -926,23 +940,13 @@ async fn discover<T>(
     request: impl Future<Output = Result<T, ServiceError>>,
 ) -> Result<T, ProtocolError> {
     match timeout(limit, request).await {
-        Ok(result) => result.map_err(|error| ProtocolError::Request(error.to_string())),
+        Ok(result) => result.map_err(ProtocolError::from),
         Err(_) => Err(ProtocolError::RequestTimeout(limit.as_millis() as u64)),
     }
 }
 
-fn last_output(output: &str) -> String {
-    if output.trim().is_empty() {
-        ", without printing a reason".to_owned()
-    } else {
-        format!(". Its last output was:\n{output}")
-    }
-}
-
-fn error_data(data: &Option<Value>) -> String {
-    data.as_ref()
-        .map(|data| format!(" ({data})"))
-        .unwrap_or_default()
+fn error_text(error: impl Into<ProtocolError>) -> String {
+    error.into().report().to_string()
 }
 
 fn serialize_items<T: Serialize>(items: Vec<T>) -> Result<Vec<Value>, serde_json::Error> {
@@ -1029,11 +1033,19 @@ async fn await_connection(
         .unwrap_or_else(|_| Err(ProtocolError::ConnectTimeout(limit.as_millis() as u64)))
 }
 
-fn connection_error(error: ClientInitializeError) -> ProtocolError {
-    if error.is_authorization_required() {
-        ProtocolError::OAuthAuthorizationRequired
+/// A server that has a static Authorization header rejected it, so opening a
+/// login page would hide the actual problem.
+fn login_or_rejection(
+    profile: &ServerProfile,
+    headers: &BTreeMap<String, String>,
+) -> ProtocolError {
+    let has_credentials = headers
+        .keys()
+        .any(|name| name.eq_ignore_ascii_case("authorization"));
+    if has_credentials && !oauth_configured(profile) {
+        ProtocolError::RejectedCredentials
     } else {
-        ProtocolError::Connect(error.to_string())
+        ProtocolError::OAuthAuthorizationRequired
     }
 }
 

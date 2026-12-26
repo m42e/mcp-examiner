@@ -6,7 +6,7 @@ use std::{
 };
 
 use futures::{StreamExt, stream::BoxStream};
-use http::{HeaderMap, HeaderName, HeaderValue};
+use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use reqwest::header::{ACCEPT, CONTENT_TYPE, WWW_AUTHENTICATE};
 use rmcp::{
     model::{ClientJsonRpcMessage, ServerJsonRpcMessage},
@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sse_stream::Sse;
 
-use crate::{Redactor, requests::HttpRequestControl};
+use crate::{Redactor, error_report::request_failure, requests::HttpRequestControl};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,6 +34,12 @@ pub struct HttpObservation {
     pub url: String,
     pub request_headers: BTreeMap<String, String>,
     pub request_body: Option<Value>,
+    /// HTTP status code, if the server responded.
+    #[serde(default)]
+    pub status: Option<u16>,
+    /// Time until the response started or the request failed.
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
     pub response_headers: BTreeMap<String, String>,
     pub response_kind: Option<String>,
     pub response_body: Option<Value>,
@@ -107,6 +113,8 @@ impl TransportRecorder {
             url: state.redactor.redact_text(url),
             request_headers: headers,
             request_body: body.map(|body| state.redactor.redact_json(&body)),
+            status: None,
+            duration_ms: None,
             response_headers: BTreeMap::new(),
             response_kind: None,
             response_body: None,
@@ -162,9 +170,13 @@ impl TransportRecorder {
         error: Option<&str>,
     ) {
         let mut state = self.state.lock().expect("transport recorder poisoned");
+        let elapsed_ms = state.started.elapsed().as_millis() as u64;
         let redactor = state.redactor.clone();
         let response_body = response_body.map(|body| redactor.redact_json(&body));
         if let Some(observation) = state.observations.get_mut(index) {
+            observation
+                .duration_ms
+                .get_or_insert(elapsed_ms.saturating_sub(observation.elapsed_ms));
             observation.response_kind = response_kind.map(str::to_owned);
             observation.response_body = response_body;
             observation.session_id = session_id.map(|value| redactor.redact_text(value));
@@ -172,10 +184,13 @@ impl TransportRecorder {
         }
     }
 
-    fn record_response_headers(&self, index: usize, headers: &HeaderMap) {
+    fn record_response_headers(&self, index: usize, status: StatusCode, headers: &HeaderMap) {
         let mut state = self.state.lock().expect("transport recorder poisoned");
+        let elapsed_ms = state.started.elapsed().as_millis() as u64;
         let headers = state.redactor.redact_headers(&header_map_to_btree(headers));
         if let Some(observation) = state.observations.get_mut(index) {
+            observation.status = Some(status.as_u16());
+            observation.duration_ms = Some(elapsed_ms.saturating_sub(observation.elapsed_ms));
             observation.response_headers = headers;
         }
     }
@@ -305,7 +320,8 @@ impl OAuthHttpClient for ObservableOAuthHttpClient {
             let status = response.status();
             let version = response.version();
             let headers = response.headers().clone();
-            self.recorder.record_response_headers(index, &headers);
+            self.recorder
+                .record_response_headers(index, status, &headers);
             let mut body = Vec::new();
             let mut body_stream = response.bytes_stream();
             while let Some(chunk) = body_stream.next().await {
@@ -414,13 +430,13 @@ impl ObservableHttpClient {
         let response = match self.client.execute(request).await {
             Ok(response) => response,
             Err(error) => {
-                self.recorder
-                    .finish(index, None, None, None, Some(&error.to_string()));
+                let reason = request_failure(&error).to_string();
+                self.recorder.finish(index, None, None, None, Some(&reason));
                 return Err(StreamableHttpError::Client(error));
             }
         };
         self.recorder
-            .record_response_headers(index, response.headers());
+            .record_response_headers(index, response.status(), response.headers());
         let status = response.status();
         let session_id = response_session_id(&response);
         let content_type = content_type(&response);
@@ -524,9 +540,9 @@ impl ObservableHttpClient {
             self.recorder.finish(
                 index,
                 None,
-                None,
+                Some(body_value(body)),
                 session_id.as_deref(),
-                Some(&error.to_string()),
+                Some(&format!("HTTP {status}")),
             );
             return Err(error);
         }
@@ -541,7 +557,8 @@ impl ObservableHttpClient {
                 ))
             }
             Some(value) if value.starts_with(JSON_MIME_TYPE) => {
-                match response.json::<ServerJsonRpcMessage>().await {
+                let body = response.text().await.map_err(StreamableHttpError::Client)?;
+                match serde_json::from_str::<ServerJsonRpcMessage>(&body) {
                     Ok(message) => {
                         let response_body = serde_json::to_value(&message).ok();
                         self.recorder.finish(
@@ -553,11 +570,25 @@ impl ObservableHttpClient {
                         );
                         Ok(StreamableHttpPostResponse::Json(message, session_id))
                     }
+                    // Without an answer, waiting for one would never end.
+                    Err(_) if matches!(message, ClientJsonRpcMessage::Request(_)) => {
+                        let error = StreamableHttpError::UnexpectedServerResponse(Cow::Owned(
+                            format!("HTTP {status}: {body}"),
+                        ));
+                        self.recorder.finish(
+                            index,
+                            None,
+                            Some(body_value(body)),
+                            session_id.as_deref(),
+                            Some("the response is not a JSON-RPC message"),
+                        );
+                        Err(error)
+                    }
                     Err(_) => {
                         self.recorder.finish(
                             index,
                             Some("accepted"),
-                            None,
+                            Some(body_value(body)),
                             session_id.as_deref(),
                             None,
                         );
@@ -567,10 +598,11 @@ impl ObservableHttpClient {
             }
             _ => {
                 let error = StreamableHttpError::UnexpectedContentType(content_type);
+                let body = response.text().await.unwrap_or_default();
                 self.recorder.finish(
                     index,
                     None,
-                    None,
+                    Some(body_value(body)),
                     session_id.as_deref(),
                     Some(&error.to_string()),
                 );
@@ -601,6 +633,15 @@ fn apply_custom_headers(
         builder = builder.header(name, value);
     }
     Ok(builder)
+}
+
+/// Body of an unexpected response for the network log.
+fn body_value(body: String) -> Value {
+    const MAX_BODY_CHARS: usize = 20_000;
+    match serde_json::from_str(&body) {
+        Ok(value) => value,
+        Err(_) => Value::String(body.chars().take(MAX_BODY_CHARS).collect()),
+    }
 }
 
 fn parse_json_rpc_error(body: &str) -> Option<ServerJsonRpcMessage> {
@@ -849,7 +890,7 @@ impl StreamableHttpClient for ObservableHttpClient {
             }
         };
         self.recorder
-            .record_response_headers(index, response.headers());
+            .record_response_headers(index, response.status(), response.headers());
         if response.status() == reqwest::StatusCode::METHOD_NOT_ALLOWED {
             self.recorder.finish(index, Some("empty"), None, None, None);
             return Ok(());
@@ -918,7 +959,7 @@ impl StreamableHttpClient for ObservableHttpClient {
             }
         };
         self.recorder
-            .record_response_headers(index, response.headers());
+            .record_response_headers(index, response.status(), response.headers());
         if response.status() == reqwest::StatusCode::METHOD_NOT_ALLOWED {
             let error = StreamableHttpError::ServerDoesNotSupportSse;
             self.recorder
@@ -1013,7 +1054,7 @@ mod tests {
         let mut response_headers = HeaderMap::new();
         response_headers.insert("content-type", HeaderValue::from_static("application/json"));
         response_headers.insert("set-cookie", HeaderValue::from_static("session-secret"));
-        recorder.record_response_headers(index, &response_headers);
+        recorder.record_response_headers(index, StatusCode::OK, &response_headers);
 
         let observation = recorder.observations().pop().unwrap();
         assert_eq!(observation.request_headers["authorization"], REDACTED);

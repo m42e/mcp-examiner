@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { AlertTriangle, LoaderCircle, PlugZap, X } from "lucide-react";
 import type { ConfigInputDefinition } from "../../contracts";
+import { errorText } from "../../lib/errors";
 
 export type ResolutionDialogProps = {
   serverName: string;
@@ -38,7 +39,7 @@ export function ResolutionDialog({
           setConnecting(true);
           setError(null);
           void onConnect(values)
-            .catch((connectError) => setError(String(connectError)))
+            .catch((connectError) => setError(errorText(connectError)))
             .finally(() => setConnecting(false));
         }}
       >

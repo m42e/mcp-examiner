@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AlertTriangle, TerminalSquare, X } from "lucide-react";
-import type { ConsoleLine, ServerProfile } from "../../contracts";
+import type { ConsoleLine, ErrorReport, ServerProfile } from "../../contracts";
 import { isTauriRuntime } from "../../lib/tauri";
+import { ErrorMessage } from "../primitives/ErrorMessage";
+import { errorText } from "../../lib/errors";
 
 const refreshIntervalMs = 1000;
 
@@ -14,7 +16,7 @@ export function ConsolePanel({
 }: {
   profile: ServerProfile;
   connected: boolean;
-  connectionError: string | null;
+  connectionError: ErrorReport | null;
   onClearError: () => void;
 }) {
   const [lines, setLines] = useState<ConsoleLine[]>([]);
@@ -37,7 +39,7 @@ export function ConsolePanel({
         setLines(next);
         setRefreshError(null);
       } catch (error) {
-        if (active) setRefreshError(String(error));
+        if (active) setRefreshError(errorText(error));
       }
     }
     setLines([]);
@@ -75,7 +77,7 @@ export function ConsolePanel({
             <strong>Could not connect</strong>
             <span>{profile.name}</span>
           </div>
-          <pre>{connectionError}</pre>
+          <ErrorMessage error={connectionError} />
         </div>
       )}
       {refreshError && <p className="automation-error"><AlertTriangle size={14} /> {refreshError}</p>}

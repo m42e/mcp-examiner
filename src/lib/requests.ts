@@ -4,7 +4,3 @@ import { invoke } from "@tauri-apps/api/core";
 export async function cancelRequests(serverName: string) {
   await invoke("cancel_requests", { request: { serverName } });
 }
-
-export function isCancelled(error: unknown) {
-  return String(error) === "cancelled";
-}

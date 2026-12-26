@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, Network, RefreshCw } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
+import { errorText } from "../../lib/errors";
 import type { HttpObservation } from "../../contracts";
 
 export function NetworkPanel({
@@ -22,7 +23,7 @@ export function NetworkPanel({
         request: { serverName },
       }));
     } catch (refreshError) {
-      setError(String(refreshError));
+      setError(errorText(refreshError));
     } finally {
       setLoading(false);
     }
@@ -52,7 +53,7 @@ export function NetworkPanel({
                 <span>#{event.sequence}</span>
                 <small>{event.elapsedMs} ms</small>
                 <b>{event.method}</b>
-                <code>{event.responseKind ?? "error"} / {event.url}</code>
+                <code>{event.status ?? event.responseKind ?? "error"} / {event.url}</code>
               </summary>
               <div className="network-evidence">
                 <section>
@@ -64,7 +65,11 @@ export function NetworkPanel({
                   <pre>{JSON.stringify({ body: event.requestBody }, null, 2)}</pre>
                 </section>
                 <section>
-                  <h3>Response</h3>
+                  <h3>
+                    Response
+                    {event.status !== null && ` / HTTP ${event.status}`}
+                    {event.durationMs !== null && ` / ${event.durationMs} ms`}
+                  </h3>
                   <details className="network-headers">
                     <summary>Headers</summary>
                     <pre>{JSON.stringify(event.responseHeaders, null, 2)}</pre>

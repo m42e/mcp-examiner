@@ -7,7 +7,7 @@ function pendingCommands() {
   return {
     wait: (name: string) => new Promise((resolve, reject) => pending.set(name, { resolve, reject })),
     answer: (name: string, value: unknown) => pending.get(name)?.resolve(value),
-    cancel: (name: string) => pending.get(name)?.reject("cancelled"),
+    cancel: (name: string) => pending.get(name)?.reject({ kind: "cancelled", summary: "Cancelled", hint: null, details: null }),
   };
 }
 
@@ -54,6 +54,6 @@ test("cancels a running tool", async ({ page }) => {
   await connect(page);
   await page.getByRole("button", { name: "Run tool" }).click();
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
-  await expect(page.locator(".tool-result")).toContainText("cancelled");
+  await expect(page.locator(".tool-result")).toContainText("Cancelled");
   await expect(page.getByRole("button", { name: "Run tool" })).toBeEnabled();
 });

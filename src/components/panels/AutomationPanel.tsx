@@ -9,6 +9,7 @@ import { generateTestDocument, generationItems } from "../../lib/testgen";
 import { CancelButton } from "../primitives/CancelButton";
 import { ProblemBanner } from "../primitives/ProblemBanner";
 import { GenerationDialog } from "../dialogs/GenerationDialog";
+import { errorText } from "../../lib/errors";
 
 const testSetPlaceholder = `name: Server smoke test
 calls:
@@ -85,7 +86,7 @@ export function AutomationPanel({
       setValidation(`Valid test set / ${count} calls`);
     } catch (validationError) {
       setValidation(null);
-      setError(String(validationError));
+      setError(errorText(validationError));
     }
   }
 
@@ -104,7 +105,7 @@ export function AutomationPanel({
       onRunStateChange((current) => ({ ...current, run: null, liveRun: null, savedReports: null }));
       setError(null);
     } catch (loadError) {
-      setError(String(loadError));
+      setError(errorText(loadError));
     }
   }
 
@@ -121,7 +122,7 @@ export function AutomationPanel({
       onDocumentChange({ content, path: savedPath });
       setError(null);
     } catch (saveError) {
-      setError(String(saveError));
+      setError(errorText(saveError));
     }
   }
 
@@ -203,7 +204,7 @@ export function AutomationPanel({
         : `Valid test set / ${response.result.summary.total} calls`);
       onRunComplete();
     } catch (runError) {
-      setError(String(runError));
+      setError(errorText(runError));
     } finally {
       onRunStateChange((current) => ({ ...current, isRunning: false }));
     }
@@ -222,7 +223,7 @@ export function AutomationPanel({
       });
       onRunStateChange((current) => ({ ...current, savedReports: reports }));
     } catch (saveError) {
-      setError(String(saveError));
+      setError(errorText(saveError));
     }
   }
 

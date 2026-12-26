@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { AlertTriangle, ListTree, RefreshCw } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import type { ProtocolEvent } from "../../contracts";
+import { errorText } from "../../lib/errors";
 
 export function ProtocolPanel({
   serverName,
@@ -23,7 +24,7 @@ export function ProtocolPanel({
       });
       setEvents(next);
     } catch (eventError) {
-      setError(String(eventError));
+      setError(errorText(eventError));
     } finally {
       setLoading(false);
     }

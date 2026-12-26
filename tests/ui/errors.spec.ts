@@ -31,7 +31,12 @@ function failedRun(connectionError: string) {
 }
 
 test("shows a connection error only for the server it belongs to", async ({ page }) => {
-  const reason = `${"Rust internals ".repeat(20)}invalid api key`;
+  const reason = {
+    kind: "http",
+    summary: "The server answered with HTTP 403 Forbidden",
+    hint: "Check the credentials of the server.",
+    details: "invalid api key",
+  };
   await mockBackend(page, {
     configs: { "/tmp/a.json": { profiles: [httpProfile("alpha"), httpProfile("beta")] } },
     commands: { connect_server: () => { throw reason; } },
@@ -41,7 +46,7 @@ test("shows a connection error only for the server it belongs to", async ({ page
 
   const toast = page.getByRole("alert");
   await expect(toast).toContainText("Could not connect to alpha");
-  await expect(toast).toContainText("invalid api key");
+  await expect(toast).toContainText("HTTP 403 Forbidden. Check the credentials");
   await expect(page.locator(".problem-banner")).toContainText("invalid api key");
   await page.screenshot({ path: "test-results/connection-error.png" });
 

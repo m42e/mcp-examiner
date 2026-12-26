@@ -7,6 +7,7 @@ import type {
   OAuthSnapshot,
   ProtocolEvent,
   ServerProfile,
+  ErrorReport,
 } from "../../contracts";
 import { discoveryErrorTitle } from "../../lib/discovery";
 import { endpointLabel, transportLabel } from "../../lib/profile";
@@ -152,7 +153,7 @@ export function Overview({
 }: {
   profile: ServerProfile;
   connection: ConnectionSnapshot | null;
-  connectionError: string | null;
+  connectionError: ErrorReport | null;
 }) {
   const [events, setEvents] = useState<ProtocolEvent[]>([]);
   const [observations, setObservations] = useState<HttpObservation[]>([]);

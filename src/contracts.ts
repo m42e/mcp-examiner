@@ -258,6 +258,27 @@ export type ProtocolEvent = {
   payload: unknown;
 };
 
+export type ErrorKind =
+  | "cancelled"
+  | "authorizationRequired"
+  | "oAuth"
+  | "configuration"
+  | "process"
+  | "timeout"
+  | "network"
+  | "http"
+  | "connectionClosed"
+  | "protocol"
+  | "server"
+  | "other";
+
+export type ErrorReport = {
+  kind: ErrorKind;
+  summary: string;
+  hint: string | null;
+  details: string | null;
+};
+
 export type ConsoleLine = {
   sequence: number;
   elapsedMs: number;
@@ -272,6 +293,8 @@ export type HttpObservation = {
   url: string;
   requestHeaders: Record<string, string>;
   requestBody: unknown | null;
+  status: number | null;
+  durationMs: number | null;
   responseHeaders: Record<string, string>;
   responseKind: string | null;
   responseBody: unknown | null;

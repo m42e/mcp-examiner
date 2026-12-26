@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { FileCode2, LoaderCircle, Play } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
-import type { PromptSummary } from "../../contracts";
+import type { PromptSummary, ErrorReport } from "../../contracts";
+import { errorReport } from "../../lib/errors";
+import { ErrorMessage } from "../primitives/ErrorMessage";
 import { promptArgumentValue, promptSchema } from "../../lib/testgen";
 import { CancelButton } from "../primitives/CancelButton";
 import { ModeToggle } from "../primitives/ModeToggle";
@@ -27,7 +29,7 @@ export function PromptsPanel({
   const [argumentsJson, setArgumentsJson] = useState(JSON.stringify(promptArgumentValue(prompts[0]), null, 2));
   const [rawArguments, setRawArguments] = useState(false);
   const [result, setResult] = useState<unknown | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ErrorReport | null>(null);
   const [isLoading, setIsLoading] = useState(false);
 
   useEffect(() => {
@@ -66,7 +68,7 @@ export function PromptsPanel({
       setResult(output);
       await onActivity();
     } catch (promptError) {
-      setError(String(promptError));
+      setError(errorReport(promptError));
     } finally {
       setIsLoading(false);
     }
@@ -163,7 +165,7 @@ export function PromptsPanel({
         {(result !== null || error) && (
           <section className={`tool-result ${error ? "tool-result-error" : ""}`}>
             <span>{error ? "Error" : "Messages"}</span>
-            {error ? <pre>{error}</pre> : <ResultViewer value={result} />}
+            {error ? <ErrorMessage error={error} /> : <ResultViewer value={result} />}
           </section>
         )}
       </section>

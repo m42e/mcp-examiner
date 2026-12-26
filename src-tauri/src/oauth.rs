@@ -5,10 +5,10 @@ use std::{
 };
 
 use mcp_examiner_core::{
-    OAuthRegistrationPreference, ServerProfile, TransportRecorder,
+    ErrorKind, ErrorReport, OAuthRegistrationPreference, ServerProfile, TransportRecorder,
     start_oauth_authorization_with_recorder_and_preference,
 };
-use tauri::AppHandle;
+use tauri::{AppHandle, Url};
 use tauri_plugin_opener::OpenerExt;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -71,7 +71,7 @@ pub async fn login(
     recorder: TransportRecorder,
     mut cancellation: watch::Receiver<bool>,
     use_dynamic_registration: bool,
-) -> Result<(), String> {
+) -> Result<(), ErrorReport> {
     let callback_port = configured_callback_port(&profile)?;
     let listener = TcpListener::bind(("127.0.0.1", callback_port.unwrap_or(0)))
         .await
@@ -95,10 +95,10 @@ pub async fn login(
             Some(recorder.clone()),
             preference,
         ) => {
-            result.map_err(|error| error.to_string())?
+            result?
         }
         _ = wait_for_cancellation(&mut cancellation) => {
-            return Err("OAuth login cancelled.".to_owned());
+            return Err(login_cancelled());
         }
     };
 
@@ -112,13 +112,44 @@ pub async fn login(
                 .map_err(|_| "OAuth login timed out waiting for the browser callback.".to_owned())??
         }
         _ = wait_for_cancellation(&mut cancellation) => {
-            return Err("OAuth login cancelled.".to_owned());
+            return Err(login_cancelled());
         }
     };
-    authorization
-        .complete(&callback_url)
-        .await
-        .map_err(|error| error.to_string())
+    if let Some(denial) = login_denied(&callback_url) {
+        return Err(denial);
+    }
+    authorization.complete(&callback_url).await?;
+    Ok(())
+}
+
+fn login_cancelled() -> ErrorReport {
+    ErrorReport::new(ErrorKind::Cancelled, "The OAuth login was cancelled")
+}
+
+/// The reason that the authorization server gives when it refuses a login.
+fn login_denied(callback_url: &str) -> Option<ErrorReport> {
+    let url = Url::parse(callback_url).ok()?;
+    let parameter = |name: &str| {
+        url.query_pairs()
+            .find(|(key, value)| key == name && !value.is_empty())
+            .map(|(_, value)| value.into_owned())
+    };
+    let code = parameter("error")?;
+    let summary = match code.as_str() {
+        "access_denied" => "The authorization server denied the login".to_owned(),
+        "invalid_scope" => "The authorization server rejected the requested scopes".to_owned(),
+        _ => format!("The authorization server refused the login ({code})"),
+    };
+    let details = [parameter("error_description"), parameter("error_uri")]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("\n");
+    let report = ErrorReport::new(ErrorKind::OAuth, summary).details(details);
+    Some(match code.as_str() {
+        "invalid_scope" => report.hint("Check the scopes in the OAuth settings of the server."),
+        _ => report,
+    })
 }
 
 async fn wait_for_cancellation(cancellation: &mut watch::Receiver<bool>) {
@@ -176,15 +207,16 @@ async fn wait_for_callback(
             continue;
         }
 
-        let has_error = target.contains("error=");
+        let callback_url = format!("http://127.0.0.1{target}");
+        let has_error = login_denied(&callback_url).is_some();
         let message = if has_error {
             "OAuth login was not completed. You can close this window."
         } else {
             "OAuth login completed. You can close this window."
         };
         write_response(&mut stream, "200 OK", message).await?;
-        recorder.record_callback(&format!("http://127.0.0.1{target}"), has_error);
-        return Ok(format!("http://127.0.0.1{target}"));
+        recorder.record_callback(&callback_url, has_error);
+        return Ok(callback_url);
     }
 }
 
@@ -224,4 +256,21 @@ async fn write_response(
         .write_all(response.as_bytes())
         .await
         .map_err(|error| format!("Could not respond to the OAuth callback: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shows_why_a_login_was_denied() {
+        let denial = login_denied(
+            "http://127.0.0.1:1/oauth/callback?error=access_denied&error_description=Not+a+member%21&state=x",
+        )
+        .unwrap();
+        assert_eq!(denial.kind, ErrorKind::OAuth);
+        assert_eq!(denial.details.as_deref(), Some("Not a member!"));
+        // Part of another parameter, which used to count as an error.
+        assert!(login_denied("http://127.0.0.1:1/oauth/callback?code=1&state=error=").is_none());
+    }
 }

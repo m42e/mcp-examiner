@@ -230,10 +230,26 @@
   margin-bottom: 0;
 }
 
-.problem-banner p {
-  max-height: 160px;
+.error-message p {
   margin: 3px 0 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.error-message .error-hint {
+  color: #5f665c;
+}
+
+.error-message pre {
+  max-height: 260px;
+  margin: 8px 0 0;
+  padding: 10px 12px;
   overflow: auto;
+  color: #5e3027;
+  background: #fff;
+  border: 1px solid #ecd3ca;
+  font-size: 10px;
+  line-height: 1.5;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
@@ -263,17 +279,10 @@
   white-space: nowrap;
 }
 
-.console-error pre {
-  max-height: 460px;
-  margin: 0;
-  padding: 14px;
-  overflow: auto;
-  color: #5e3027;
-  background: #fff;
-  font-size: 10px;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
+.console-error .error-message {
+  padding: 10px 14px 14px;
+  font-size: 11px;
+  line-height: 1.45;
 }
 
 .console-output {

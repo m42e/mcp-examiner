@@ -3,6 +3,7 @@ import { AlertTriangle, LoaderCircle, Save, X } from "lucide-react";
 import type { SecretSummary, TransportConfig } from "../../contracts";
 import type { ServerDraft, ServerEditorState } from "../../lib/profile";
 import { KeyValueEditor } from "../primitives/KeyValueEditor";
+import { errorText } from "../../lib/errors";
 
 export function ServerDialog({
   state,
@@ -54,7 +55,7 @@ export function ServerDialog({
           setSaving(true);
           setError(null);
           void onSave(draft, state.originalName)
-            .catch((saveError) => setError(String(saveError)))
+            .catch((saveError) => setError(errorText(saveError)))
             .finally(() => setSaving(false));
         }}
       >

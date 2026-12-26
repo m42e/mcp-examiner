@@ -3,6 +3,7 @@ import { AlertTriangle, Eye, EyeOff, KeyRound, LoaderCircle, Pencil, Plus, Save,
 import { invoke } from "@tauri-apps/api/core";
 import type { OAuthCredentialSummary, SecretSummary } from "../../contracts";
 import { isTauriRuntime } from "../../lib/tauri";
+import { errorText } from "../../lib/errors";
 
 type SecretEditorState = {
   id: string;
@@ -68,7 +69,7 @@ export function SecretsDialog({
       });
       setEditor(null);
     } catch (saveError) {
-      setFormError(String(saveError));
+      setFormError(errorText(saveError));
     } finally {
       setBusy(false);
     }
@@ -88,7 +89,7 @@ export function SecretsDialog({
       await onChanged();
       if (editor?.id === secret.id) setEditor(null);
     } catch (deleteError) {
-      setFormError(String(deleteError));
+      setFormError(errorText(deleteError));
     } finally {
       setBusy(false);
     }
@@ -108,7 +109,7 @@ export function SecretsDialog({
       setRevealed((current) => ({ ...current, [secret.id]: value }));
       setFormError(null);
     } catch (revealError) {
-      setFormError(String(revealError));
+      setFormError(errorText(revealError));
     }
   }
 
@@ -120,7 +121,7 @@ export function SecretsDialog({
       await invoke("delete_oauth_token", { id: credential.id });
       await onChanged();
     } catch (deleteError) {
-      setFormError(String(deleteError));
+      setFormError(errorText(deleteError));
     } finally {
       setBusy(false);
     }
@@ -134,7 +135,7 @@ export function SecretsDialog({
       await invoke("delete_dynamic_client", { id: credential.id });
       await onChanged();
     } catch (deleteError) {
-      setFormError(String(deleteError));
+      setFormError(errorText(deleteError));
     } finally {
       setBusy(false);
     }

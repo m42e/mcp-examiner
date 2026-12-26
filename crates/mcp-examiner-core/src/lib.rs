@@ -1,5 +1,6 @@
 pub mod config;
 pub mod config_update;
+pub mod error_report;
 pub mod model;
 pub mod oauth;
 mod process;
@@ -16,6 +17,7 @@ pub use config::{ConfigImportError, import_config};
 pub use config_update::{
     ConfigUpdateError, ConfigUpdateRequest, ServerUpdate, save_config, update_config,
 };
+pub use error_report::{ErrorKind, ErrorReport};
 pub use model::*;
 pub use oauth::{
     OAuthAuthorization, OAuthCredentialStore, OAuthCredentials, OAuthDiscoverySource,
