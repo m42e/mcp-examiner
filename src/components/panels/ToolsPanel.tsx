@@ -103,6 +103,9 @@ export function ToolsPanel({
     }
   }
 
+  const toolFailed =
+    typeof result === "object" && result !== null && (result as { isError?: unknown }).isError === true;
+
   if (!selectedTool) {
     return (
       <div className="disconnected-panel">
@@ -283,8 +286,8 @@ export function ToolsPanel({
         </div>
 
         {(result !== null || error) && (
-          <section className={`tool-result ${error ? "tool-result-error" : ""}`}>
-            <span>{error ? "Error" : "Result"}</span>
+          <section className={`tool-result ${error || toolFailed ? "tool-result-error" : ""}`}>
+            <span>{error ? "Error" : toolFailed ? "The tool reported an error" : "Result"}</span>
             {error ? <ErrorMessage error={error} /> : <ResultViewer value={result} />}
           </section>
         )}

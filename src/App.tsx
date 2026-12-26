@@ -177,6 +177,8 @@ function App() {
   const [profileInputs, setProfileInputs] = useState<
     Record<string, ConfigInputDefinition[]>
   >({});
+  // Values that were entered for the last connection, without secrets.
+  const [enteredInputs, setEnteredInputs] = useState<Record<string, Record<string, string>>>({});
   const [resolutionRequest, setResolutionRequest] = useState<{
     profile: ServerProfile;
     inputs: ConfigInputDefinition[];
@@ -682,6 +684,13 @@ function App() {
     await connectProfile(request.profile, values);
   }
 
+  function connectionContext(serverName: string, inputs: Record<string, string>) {
+    const plainInputs = (profileInputs[serverName] ?? [])
+      .filter((input) => !input.secret)
+      .map((input) => input.id);
+    return { inputs, plainInputs };
+  }
+
   async function connectProfile(
     profile: ServerProfile,
     inputs: Record<string, string>,
@@ -696,12 +705,19 @@ function App() {
       return next;
     });
     clearConnectionError(profile.name);
+    const { plainInputs } = connectionContext(profile.name, inputs);
+    setEnteredInputs((current) => ({
+      ...current,
+      [profile.name]: Object.fromEntries(
+        Object.entries(inputs).filter(([id]) => plainInputs.includes(id)),
+      ),
+    }));
     try {
       let snapshot: ConnectionSnapshot;
       try {
         snapshot = await invoke<ConnectionSnapshot>("connect_server", {
           profile,
-          context: { inputs },
+          context: connectionContext(profile.name, inputs),
         });
       } catch (error) {
         if (!isAuthorizationRequired(error)) {
@@ -718,7 +734,7 @@ function App() {
         }
         snapshot = await invoke<ConnectionSnapshot>("connect_server", {
           profile,
-          context: { inputs },
+          context: connectionContext(profile.name, inputs),
         });
       }
       setOauthRequiredNames((current) => {
@@ -762,7 +778,7 @@ function App() {
       await invoke("oauth_login", {
         request: {
           profile,
-          context: { inputs },
+          context: connectionContext(profile.name, inputs),
           useDynamicRegistration,
         },
       });
@@ -924,6 +940,7 @@ function App() {
                 <AutomationPanel
                   profile={selectedProfile}
                   snapshot={selectedConnection}
+                  context={connectionContext(selectedProfile.name, enteredInputs[selectedProfile.name] ?? {})}
                   document={selectedTestDocument}
                   runState={selectedTestRun ?? emptyTestRunState()}
                   onDocumentChange={(document) =>

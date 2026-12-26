@@ -410,3 +410,39 @@ async fn explains_a_refused_connection_once() {
     assert!(!error.to_string().contains("rmcp"), "{error}");
     assert!(!error.to_string().contains("private"), "{error}");
 }
+
+#[tokio::test]
+async fn checks_the_original_response_but_stores_a_redacted_one() {
+    let test_set = parse_test_set(
+        r#"
+name: Checks
+calls:
+  - {type: callTool, name: token, expect: {json: {structuredContent: {pageToken: abc123}}}}
+  - {type: callTool, name: token, expect: {json: {structuredContent: {pageToken: other}}}}
+  - {type: callTool, name: fails}
+  - {type: callTool, name: fails, expect: {json: {isError: true}}}
+"#,
+    )
+    .unwrap();
+    let result = promptly(run_test_set(
+        &SessionManager::default(),
+        &stdio("checks", None, &[]),
+        &ResolutionContext::from_process(),
+        &test_set,
+    ))
+    .await;
+    let statuses = result.calls.iter().map(|call| call.status);
+    assert_eq!(
+        statuses.collect::<Vec<_>>(),
+        [
+            RunStatus::Passed,
+            RunStatus::Failed,
+            RunStatus::Failed,
+            RunStatus::Passed
+        ]
+    );
+    assert!(result.calls[2].assertions[0].message.contains("disk full"));
+    // The definition of the first call names the value, the result must not.
+    let stored = serde_json::to_string(&result.calls[1]).unwrap();
+    assert!(!stored.contains("abc123"), "{stored}");
+}

@@ -118,6 +118,12 @@ async fn execute() -> Result<ExitCode, Box<dyn Error>> {
                 context.workspace_folder = Some(workspace_folder.to_string_lossy().into_owned());
             }
             context.inputs = parse_inputs(&inputs)?;
+            context.plain_inputs = imported
+                .inputs
+                .iter()
+                .filter(|input| !input.secret)
+                .map(|input| input.id.clone())
+                .collect();
 
             let sessions = SessionManager::default();
             let result = run_test_set(&sessions, &profile, &context, &test_set).await;

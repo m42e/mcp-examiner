@@ -6,6 +6,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::protocol::RecordedResponse;
 use crate::{
     AssertionOutcome, ConnectionSnapshot, ConsoleLine, FORMAT_VERSION, HttpObservation,
     OAuthCredentialStore, ProtocolEvent, Redactor, ResolutionContext, ServerProfile,
@@ -235,8 +236,11 @@ where
         };
         let call_result = match response {
             Ok(response) => {
-                let response = redactor.redact_json(&response);
-                let assertions = assert_response(&response, call.expectation());
+                let mut assertions = assert_response(&response.raw, call.expectation());
+                for assertion in &mut assertions {
+                    assertion.message = redactor.redact_text(&assertion.message);
+                }
+                let response = redactor.redact_json(&response.redacted);
                 let status = if assertions.iter().all(|assertion| assertion.passed) {
                     RunStatus::Passed
                 } else {
@@ -326,22 +330,22 @@ async fn execute_call(
     sessions: &SessionManager,
     server_name: &str,
     call: &TestCall,
-) -> Result<Value, String> {
+) -> Result<RecordedResponse, String> {
     match call {
         TestCall::CallTool {
             name, arguments, ..
         } => sessions
-            .call_tool(server_name, name, Value::Object(arguments.clone()))
+            .tool_response(server_name, name, Value::Object(arguments.clone()))
             .await
             .map_err(|error| error.report().to_string()),
         TestCall::ReadResource { uri, .. } => sessions
-            .read_resource(server_name, uri)
+            .resource_response(server_name, uri)
             .await
             .map_err(|error| error.report().to_string()),
         TestCall::GetPrompt {
             name, arguments, ..
         } => sessions
-            .get_prompt(server_name, name, Value::Object(arguments.clone()))
+            .prompt_response(server_name, name, Value::Object(arguments.clone()))
             .await
             .map_err(|error| error.report().to_string()),
     }

@@ -295,17 +295,17 @@ impl SharedEventLog {
         }
     }
 
-    /// Records the outcome of a request and returns its redacted result.
+    /// Records the outcome of a request.
     fn record_result(
         &self,
         method: &str,
         result: Result<Value, ProtocolError>,
-    ) -> Result<Value, ProtocolError> {
+    ) -> Result<RecordedResponse, ProtocolError> {
         match result {
-            Ok(result) => {
-                let result = self.lock().redactor.redact_json(&result);
-                self.record(ProtocolEventDirection::ServerToClient, method, &result);
-                Ok(result)
+            Ok(raw) => {
+                let redacted = self.lock().redactor.redact_json(&raw);
+                self.record(ProtocolEventDirection::ServerToClient, method, &redacted);
+                Ok(RecordedResponse { raw, redacted })
             }
             Err(error) => {
                 self.record_error(method, &error);
@@ -325,6 +325,13 @@ impl SharedEventLog {
             &serde_json::json!({"error": error.report()}),
         );
     }
+}
+
+/// Result of a request. Checks need the raw one, everything else that shows
+/// or stores it uses the redacted one.
+pub(crate) struct RecordedResponse {
+    pub(crate) raw: Value,
+    pub(crate) redacted: Value,
 }
 
 struct ManagedSession {
@@ -719,7 +726,7 @@ impl SessionManager {
         method: &str,
         payload: Value,
         request: UserRequest,
-    ) -> Result<Value, ProtocolError> {
+    ) -> Result<RecordedResponse, ProtocolError> {
         let operation = self.operations.begin(server_name);
         let (requests, log, exit) = {
             let state = self.state.lock().await;
@@ -747,6 +754,17 @@ impl SessionManager {
         tool_name: &str,
         arguments: Value,
     ) -> Result<Value, ProtocolError> {
+        self.tool_response(server_name, tool_name, arguments)
+            .await
+            .map(|response| response.redacted)
+    }
+
+    pub(crate) async fn tool_response(
+        &self,
+        server_name: &str,
+        tool_name: &str,
+        arguments: Value,
+    ) -> Result<RecordedResponse, ProtocolError> {
         let arguments = match arguments {
             Value::Object(arguments) => arguments,
             Value::Null => JsonObject::new(),
@@ -790,6 +808,16 @@ impl SessionManager {
         server_name: &str,
         uri: &str,
     ) -> Result<Value, ProtocolError> {
+        self.resource_response(server_name, uri)
+            .await
+            .map(|response| response.redacted)
+    }
+
+    pub(crate) async fn resource_response(
+        &self,
+        server_name: &str,
+        uri: &str,
+    ) -> Result<RecordedResponse, ProtocolError> {
         self.request(
             server_name,
             "resources/read",
@@ -805,6 +833,17 @@ impl SessionManager {
         prompt_name: &str,
         arguments: Value,
     ) -> Result<Value, ProtocolError> {
+        self.prompt_response(server_name, prompt_name, arguments)
+            .await
+            .map(|response| response.redacted)
+    }
+
+    pub(crate) async fn prompt_response(
+        &self,
+        server_name: &str,
+        prompt_name: &str,
+        arguments: Value,
+    ) -> Result<RecordedResponse, ProtocolError> {
         let arguments = match arguments {
             Value::Object(arguments) => arguments,
             Value::Null => JsonObject::new(),

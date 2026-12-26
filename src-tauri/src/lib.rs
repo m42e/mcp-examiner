@@ -197,6 +197,24 @@ fn validate_test_set(content: &str) -> Result<usize, String> {
         .map_err(|error| error.to_string())
 }
 
+/// Adds the process environment and stored secrets to the values of a request.
+fn connection_context(
+    profile: &ServerProfile,
+    requested: Option<ResolutionContext>,
+) -> ResolutionContext {
+    let mut context = ResolutionContext::from_process();
+    if let Some(requested) = requested {
+        if requested.workspace_folder.is_some() {
+            context.workspace_folder = requested.workspace_folder;
+        }
+        context.environment.extend(requested.environment);
+        context.inputs = requested.inputs;
+        context.plain_inputs = requested.plain_inputs;
+    }
+    secrets::hydrate_context(profile, &mut context);
+    context
+}
+
 #[tauri::command]
 async fn run_automated_test(
     request: AutomatedRunRequest,
@@ -204,15 +222,7 @@ async fn run_automated_test(
     sessions: State<'_, SessionManager>,
 ) -> Result<AutomatedRunResponse, ErrorReport> {
     let test_set = parse_test_set(&request.content).map_err(|error| error.to_string())?;
-    let mut context = ResolutionContext::from_process();
-    if let Some(request_context) = request.context {
-        if request_context.workspace_folder.is_some() {
-            context.workspace_folder = request_context.workspace_folder;
-        }
-        context.environment.extend(request_context.environment);
-        context.inputs = request_context.inputs;
-    }
-    secrets::hydrate_context(&request.profile, &mut context);
+    let context = connection_context(&request.profile, request.context);
     let oauth_store = match &request.profile.transport {
         TransportConfig::Http { .. }
         | TransportConfig::Sse { .. }
@@ -280,15 +290,7 @@ async fn connect_server(
         "MCP Examiner: connecting '{}' with {:?}",
         profile.name, profile.protocol
     );
-    let mut resolved_context = ResolutionContext::from_process();
-    if let Some(context) = context {
-        if context.workspace_folder.is_some() {
-            resolved_context.workspace_folder = context.workspace_folder;
-        }
-        resolved_context.environment.extend(context.environment);
-        resolved_context.inputs = context.inputs;
-    }
-    secrets::hydrate_context(&profile, &mut resolved_context);
+    let resolved_context = connection_context(&profile, context);
     let redactor = Redactor::for_connection(&profile, &resolved_context);
     let resolved_profile =
         resolve_profile(&profile, &resolved_context).map_err(ProtocolError::from)?;
@@ -329,15 +331,7 @@ async fn oauth_login(
     oauth_logins: State<'_, oauth::OAuthLoginState>,
     sessions: State<'_, SessionManager>,
 ) -> Result<(), ErrorReport> {
-    let mut context = ResolutionContext::from_process();
-    if let Some(request_context) = request.context {
-        if request_context.workspace_folder.is_some() {
-            context.workspace_folder = request_context.workspace_folder;
-        }
-        context.environment.extend(request_context.environment);
-        context.inputs = request_context.inputs;
-    }
-    secrets::hydrate_context(&request.profile, &mut context);
+    let context = connection_context(&request.profile, request.context);
     let profile = resolve_profile(&request.profile, &context).map_err(ProtocolError::from)?;
     if !profile.trusted {
         return Err(ProtocolError::UntrustedProfile(profile.name).into());

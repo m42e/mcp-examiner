@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, env, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env,
+    path::Path,
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -16,6 +20,9 @@ pub struct ResolutionContext {
     pub inputs: BTreeMap<String, String>,
     #[serde(default)]
     pub secrets: BTreeMap<String, String>,
+    /// Inputs that are not secret. All others are redacted.
+    #[serde(default)]
+    pub plain_inputs: BTreeSet<String>,
 }
 
 impl ResolutionContext {
@@ -27,6 +34,7 @@ impl ResolutionContext {
             environment: env::vars().collect(),
             inputs: BTreeMap::new(),
             secrets: BTreeMap::new(),
+            plain_inputs: BTreeSet::new(),
         }
     }
 }
@@ -84,6 +92,7 @@ pub fn resolve_profile(
                 environment: environment.clone(),
                 inputs: context.inputs.clone(),
                 secrets: context.secrets.clone(),
+                plain_inputs: context.plain_inputs.clone(),
             };
             let explicit_env = env
                 .iter()
@@ -312,6 +321,7 @@ mod tests {
             environment: BTreeMap::from([("RUNTIME".to_owned(), "node".to_owned())]),
             inputs: BTreeMap::from([("token".to_owned(), "secret-value".to_owned())]),
             secrets: BTreeMap::new(),
+            plain_inputs: BTreeSet::new(),
         };
 
         let resolved = resolve_profile(&profile(), &context).unwrap();
@@ -348,6 +358,7 @@ mod tests {
                 environment: BTreeMap::from([("RUNTIME".to_owned(), "node".to_owned())]),
                 inputs: BTreeMap::from([("token".to_owned(), "secret-value".to_owned())]),
                 secrets: BTreeMap::from([("api-token".to_owned(), "managed-secret".to_owned())]),
+                plain_inputs: BTreeSet::new(),
             },
         )
         .unwrap();
@@ -373,6 +384,7 @@ mod tests {
                 environment: BTreeMap::from([("RUNTIME".to_owned(), "node".to_owned())]),
                 inputs: BTreeMap::from([("token".to_owned(), "secret-value".to_owned())]),
                 secrets: BTreeMap::new(),
+                plain_inputs: BTreeSet::new(),
             },
         )
         .unwrap_err();
@@ -393,6 +405,7 @@ mod tests {
                 environment: BTreeMap::from([("RUNTIME".to_owned(), "node".to_owned())]),
                 inputs: BTreeMap::new(),
                 secrets: BTreeMap::new(),
+                plain_inputs: BTreeSet::new(),
             },
         )
         .unwrap_err();
@@ -429,6 +442,7 @@ mod tests {
             environment: BTreeMap::new(),
             inputs: BTreeMap::from([("token".to_owned(), "secret-value".to_owned())]),
             secrets: BTreeMap::new(),
+            plain_inputs: BTreeSet::new(),
         };
 
         let resolved = resolve_profile(&profile, &context).unwrap();

@@ -8,7 +8,7 @@ use rmcp::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{Redactor, protocol::ProtocolError};
+use crate::{Redactor, ResolutionError, protocol::ProtocolError};
 
 const MAX_DETAILS_CHARS: usize = 4000;
 
@@ -165,6 +165,10 @@ impl ProtocolError {
             Self::OAuthAuthorizationRequired => report(ErrorKind::AuthorizationRequired),
             Self::OAuth(_) => report(ErrorKind::OAuth),
             Self::MissingPeerInfo => report(ErrorKind::Protocol),
+            Self::Resolution(ResolutionError::MissingInput(id)) => report(ErrorKind::Configuration)
+                .hint(format!(
+                    "Connect to the server to enter it. On the command line, use --input {id}=VALUE."
+                )),
             Self::UntrustedProfile(_)
             | Self::UnsupportedVersion(_)
             | Self::InvalidEnvironmentValue(_)

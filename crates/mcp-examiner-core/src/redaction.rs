@@ -2,9 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use crate::{ImportResult, OAuthConfig, ResolutionContext, ServerProfile, TransportConfig};
+use crate::{
+    ImportResult, OAuthConfig, ResolutionContext, ServerProfile, TransportConfig, resolve_profile,
+};
 
 pub const REDACTED: &str = "[REDACTED]";
+const MIN_RESOLVED_SECRET_BYTES: usize = 8;
 
 #[derive(Debug, Clone, Default)]
 pub struct Redactor {
@@ -17,9 +20,9 @@ impl Redactor {
         secrets.extend(
             context
                 .inputs
-                .values()
-                .filter(|value| !value.is_empty())
-                .cloned(),
+                .iter()
+                .filter(|(id, value)| !value.is_empty() && !context.plain_inputs.contains(*id))
+                .map(|(_, value)| value.clone()),
         );
         secrets.extend(
             context
@@ -29,6 +32,18 @@ impl Redactor {
                 .cloned(),
         );
         collect_profile_secrets(profile, &mut secrets);
+        // Finds values that come from variables, such as an API key in a URL.
+        // This includes the inherited environment of local servers, where a
+        // short value like "1" is not worth redacting everywhere.
+        if let Ok(resolved) = resolve_profile(profile, context) {
+            let mut resolved_secrets = BTreeSet::new();
+            collect_profile_secrets(&resolved, &mut resolved_secrets);
+            secrets.extend(
+                resolved_secrets
+                    .into_iter()
+                    .filter(|value| value.len() >= MIN_RESOLVED_SECRET_BYTES),
+            );
+        }
         Self::from_secrets(secrets)
     }
 
@@ -291,6 +306,23 @@ fn collect_url_credentials(url: &str, secrets: &mut BTreeSet<String>) {
     {
         secrets.insert(password.to_owned());
     }
+    // Values are redacted in the form they have in the URL, and decoded.
+    let encoded = url
+        .query()
+        .unwrap_or_default()
+        .split('&')
+        .map(|pair| pair.split_once('=').map_or("", |(_, value)| value));
+    for ((name, value), encoded) in url.query_pairs().zip(encoded) {
+        let sensitive = is_sensitive_name(&name)
+            || ["key", "sig", "signature"]
+                .iter()
+                .any(|sensitive| name.eq_ignore_ascii_case(sensitive));
+        // A variable is replaced later, and its name is not a secret.
+        if sensitive && !value.is_empty() && !value.contains("${") {
+            secrets.insert(value.into_owned());
+            secrets.insert(encoded.to_owned());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -329,6 +361,7 @@ mod tests {
             environment: BTreeMap::new(),
             inputs: BTreeMap::from([("credential".to_owned(), sentinel.to_owned())]),
             secrets: BTreeMap::from([("api-token".to_owned(), managed_sentinel.to_owned())]),
+            plain_inputs: BTreeSet::new(),
         };
         let redactor = Redactor::for_connection(&profile, &context);
         let data = serde_json::json!({
@@ -438,5 +471,56 @@ mod tests {
         }));
 
         assert_eq!(redactor.redact_text(sentinel), REDACTED);
+    }
+
+    fn http_profile(url: &str) -> ServerProfile {
+        ServerProfile {
+            format_version: FORMAT_VERSION,
+            name: "url".to_owned(),
+            transport: TransportConfig::Http {
+                url: url.to_owned(),
+                headers: BTreeMap::new(),
+                oauth: None,
+            },
+            protocol: ProtocolSelection::default(),
+            source: ProfileSource {
+                kind: ConfigSourceKind::Generic,
+                path: None,
+                scope: None,
+            },
+            timeout_ms: None,
+            trusted: true,
+        }
+    }
+
+    #[test]
+    fn removes_secrets_from_url_queries() {
+        let context = ResolutionContext {
+            environment: BTreeMap::from([("K".to_owned(), "from-environment".to_owned())]),
+            ..ResolutionContext::default()
+        };
+        let profile = http_profile("https://a.test/mcp?api_key=a%2Fb&page=7&key=${env:K}");
+        let redactor = Redactor::for_connection(&profile, &context);
+        assert_eq!(
+            redactor.redact_text("https://a.test/mcp?api_key=a%2Fb&page=7&key=from-environment"),
+            format!("https://a.test/mcp?api_key={REDACTED}&page=7&key={REDACTED}")
+        );
+        assert_eq!(redactor.redact_text("a/b"), REDACTED);
+        let TransportConfig::Http { url, .. } = redactor.redact_profile(&profile).transport else {
+            unreachable!()
+        };
+        assert!(url.contains("${env:K}"), "{url}");
+    }
+
+    #[test]
+    fn keeps_inputs_that_are_not_secret() {
+        let input = |id: &str, value: &str| (id.to_owned(), value.to_owned());
+        let context = ResolutionContext {
+            inputs: BTreeMap::from([input("region", "eu"), input("pin", "1234")]),
+            plain_inputs: BTreeSet::from(["region".to_owned()]),
+            ..ResolutionContext::default()
+        };
+        let redactor = Redactor::for_connection(&http_profile("https://a.test/mcp"), &context);
+        assert_eq!(redactor.redact_text("eu 1234"), format!("eu {REDACTED}"));
     }
 }

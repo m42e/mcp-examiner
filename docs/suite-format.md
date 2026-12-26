@@ -48,6 +48,16 @@ All configured checks must pass:
 
 Failures include a JSON Pointer-like path such as `$/content/0/text`.
 
+Checks see the original response. Secrets are only redacted in the stored result and the reports.
+
+A tool call without `expect` fails when the tool reports an error (`isError: true`). To test that a tool fails, expect it:
+
+```yaml
+expect:
+  json:
+    isError: true
+```
+
 ## CLI
 
 Validate without connecting:

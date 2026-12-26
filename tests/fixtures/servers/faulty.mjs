@@ -4,7 +4,7 @@
 import http from "node:http";
 import readline from "node:readline";
 
-const tools = ["echo", "hang", "slow-progress", "cancelled", "crash"].map((name) => ({
+const tools = ["echo", "hang", "slow-progress", "cancelled", "crash", "fails", "token"].map((name) => ({
   name,
   inputSchema: { type: "object", properties: {} },
 }));
@@ -48,6 +48,10 @@ function handle(message, send) {
         text("done");
       }
     }, 150);
+  } else if (method === "tools/call" && params.name === "fails") {
+    reply({ content: [{ type: "text", text: "disk full" }], isError: true });
+  } else if (method === "tools/call" && params.name === "token") {
+    reply({ content: [{ type: "text", text: "page" }], structuredContent: { pageToken: "abc123" } });
   } else if (method === "tools/call" && params.name === "crash") {
     console.error("out of cheese");
     process.exit(4);

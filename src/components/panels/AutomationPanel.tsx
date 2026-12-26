@@ -24,6 +24,7 @@ calls:
 export function AutomationPanel({
   profile,
   snapshot,
+  context,
   document,
   runState,
   onDocumentChange,
@@ -33,6 +34,8 @@ export function AutomationPanel({
 }: {
   profile: ServerProfile;
   snapshot: ConnectionSnapshot | null;
+  /** Values for the variables in the profile. */
+  context: { inputs: Record<string, string>; plainInputs: string[] };
   document: TestDocument;
   runState: TestRunState;
   onDocumentChange: (document: TestDocument) => void;
@@ -188,7 +191,7 @@ export function AutomationPanel({
         }
       };
       const response = await invoke<AutomatedRunResponse>("run_automated_test", {
-        request: { profile, content, context: { inputs: {} } },
+        request: { profile, content, context },
         onProgress,
       });
       onRunStateChange((current) => ({

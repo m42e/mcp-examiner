@@ -139,3 +139,54 @@ test("shows the output of a local server while it is running", async ({ page }) 
   await page.locator(".workspace-tabs").getByRole("button", { name: "Console" }).click();
   await expect(page.getByText("Remote servers have no process output")).toBeVisible();
 });
+
+test("marks a result in which the tool reports an error", async ({ page }) => {
+  await mockBackend(page, {
+    configs: { "/tmp/a.json": { profiles: [httpProfile("alpha")] } },
+    commands: {
+      connect_server: () => snapshot("alpha"),
+      call_tool: () => ({ content: [{ type: "text", text: "disk full" }], isError: true }),
+    },
+  });
+  await openRecent(page, "a.json");
+  await connect(page);
+  await page.getByRole("button", { name: "Run tool" }).click();
+  await expect(page.locator(".tool-result-error")).toContainText("The tool reported an error");
+  await expect(page.locator(".tool-result-error")).toContainText("disk full");
+});
+
+test("runs tests with the values that were entered for the connection", async ({ page }) => {
+  const input = { kind: "prompt", defaultValue: null, options: [] };
+  let context: unknown;
+  await mockBackend(page, {
+    configs: {
+      "/tmp/a.json": {
+        profiles: [httpProfile("alpha", "https://alpha.test/${input:region}?key=${input:pin}")],
+        inputs: [
+          { ...input, id: "region", description: "Region", secret: false },
+          { ...input, id: "pin", description: "Pin", secret: true },
+        ],
+      },
+    },
+    commands: {
+      set_secret: () => ({ id: "pin", label: "Pin", available: true }),
+      connect_server: () => snapshot("alpha"),
+      run_automated_test: ({ request }) => {
+        context = (request as { context: unknown }).context;
+        return failedRun("offline");
+      },
+    },
+  });
+  await openRecent(page, "a.json");
+  await connect(page);
+  const dialog = page.getByRole("dialog", { name: "Connect to alpha" });
+  await dialog.getByLabel("Region").fill("eu");
+  await dialog.getByLabel("Pin").fill("1234");
+  await dialog.getByRole("button", { name: "Connect" }).click();
+  await page.locator(".workspace-tabs").getByRole("button", { name: /Tests/ }).click();
+  await page.getByLabel("Test set source").fill("name: Smoke");
+  await page.getByRole("button", { name: "Run all" }).click();
+  await expect(page.locator(".automation-results .problem-banner")).toContainText("offline");
+  // The secret comes from the keychain.
+  expect(context).toEqual({ inputs: { region: "eu" }, plainInputs: ["region"] });
+});

@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use thiserror::Error;
 
+use crate::redaction::is_sensitive_name;
+
 #[derive(Debug, Error)]
 pub enum SuiteError {
     #[error("test set is not valid YAML or JSON: {0}")]
@@ -139,7 +141,7 @@ pub fn assert_response(
     expectation: Option<&ResponseExpectation>,
 ) -> Vec<AssertionOutcome> {
     let Some(expectation) = expectation else {
-        return Vec::new();
+        return reported_tool_error(response).into_iter().collect();
     };
     let serialized = serde_json::to_string(response).unwrap_or_default();
     let mut outcomes = Vec::new();
@@ -179,6 +181,29 @@ pub fn assert_response(
     outcomes
 }
 
+/// A tool reports its own failure in a successful response. Calls that expect
+/// this have an expectation.
+fn reported_tool_error(response: &Value) -> Option<AssertionOutcome> {
+    const MAX_MESSAGE_CHARS: usize = 500;
+    if response.get("isError") != Some(&Value::Bool(true)) {
+        return None;
+    }
+    let reason = response["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|content| content["text"].as_str())
+        .unwrap_or("no reason given");
+    Some(AssertionOutcome {
+        kind: "isError".to_owned(),
+        passed: false,
+        message: format!(
+            "the tool reported an error: {}",
+            reason.chars().take(MAX_MESSAGE_CHARS).collect::<String>()
+        ),
+    })
+}
+
 fn partial_json_mismatch(expected: &Value, actual: &Value, path: &str) -> Option<String> {
     match (expected, actual) {
         (Value::Object(expected), Value::Object(actual)) => {
@@ -212,6 +237,9 @@ fn partial_json_mismatch(expected: &Value, actual: &Value, path: &str) -> Option
                 })
         }
         _ if expected == actual => None,
+        _ if path.split('/').any(is_sensitive_name) => {
+            Some(format!("value at {path} is not the expected one"))
+        }
         _ => Some(format!(
             "value at {path} is {}, expected {}",
             compact(actual),
@@ -227,6 +255,41 @@ fn compact(value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reported_tool_errors_only_pass_when_expected() {
+        let response = serde_json::json!({
+            "content": [{"type": "text", "text": "disk full"}],
+            "isError": true
+        });
+        let outcomes = assert_response(&response, None);
+        assert!(!outcomes[0].passed);
+        assert!(outcomes[0].message.contains("disk full"));
+
+        let expected = ResponseExpectation {
+            contains: None,
+            pattern: None,
+            json: Some(serde_json::json!({"isError": true})),
+        };
+        assert!(assert_response(&response, Some(&expected))[0].passed);
+        assert!(assert_response(&serde_json::json!({"isError": false}), None).is_empty());
+    }
+
+    #[test]
+    fn failed_assertions_do_not_show_sensitive_values() {
+        let expected = ResponseExpectation {
+            contains: None,
+            pattern: None,
+            json: Some(serde_json::json!({"session": {"accessToken": "a"}})),
+        };
+        let response = serde_json::json!({"session": {"accessToken": "private"}});
+        let outcomes = assert_response(&response, Some(&expected));
+        assert!(!outcomes[0].passed);
+        assert_eq!(
+            outcomes[0].message,
+            "value at $/session/accessToken is not the expected one"
+        );
+    }
 
     #[test]
     fn parses_schema_compatible_yaml() {
