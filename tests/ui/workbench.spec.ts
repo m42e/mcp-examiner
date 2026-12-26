@@ -368,24 +368,29 @@ test("imports, connects, and exercises manual server primitives", async ({ page 
             : "name: Loaded test\ncalls:\n  - type: readResource\n    uri: fixture://readme\n";
         }
         if (command === "write_document") {
-          const request = args?.request as { path: string; content: string };
-          if (request.path.endsWith(".json")) {
-            configWriteCount += 1;
-            if (configWriteCount === 1 && request.path !== "/tmp/loaded.mcp.json") {
-              throw new Error("Save should overwrite the opened configuration");
-            }
-            if (configWriteCount === 2 && request.path !== "/tmp/saved.mcp.json") {
-              throw new Error("Save As should use the selected configuration path");
-            }
-            if (configWriteCount === 1 && (!request.content.includes('"direct-server"') || !request.content.includes("https://edited.test/mcp") || !request.content.includes("${secret:direct-server-authorization}"))) {
-              throw new Error("Persistent config save did not serialize the live server list");
-            }
-            const config = JSON.parse(request.content);
-            if (configWriteCount <= 2 && config.mcpServers["direct-server"].oauth.clientName !== "My Custom Client") {
-              throw new Error("Persistent config save did not preserve the OAuth client name");
-            }
+          return (args?.request as { path: string }).path;
+        }
+        if (command === "save_server_config") {
+          const request = args?.request as {
+            path: string;
+            replaceExisting: boolean;
+            servers: { name: string; entry: { url: string; headers: Record<string, string>; oauth: { clientName: string } } }[];
+          };
+          configWriteCount += 1;
+          if (configWriteCount === 1 && request.path !== "/tmp/loaded.mcp.json") {
+            throw new Error("Save should update the opened configuration");
           }
-          return request.path;
+          if (configWriteCount === 2 && (request.path !== "/tmp/saved.mcp.json" || !request.replaceExisting)) {
+            throw new Error("Save As should write to the selected configuration path");
+          }
+          const server = request.servers.find((candidate) => candidate.name === "direct-server");
+          if (server?.entry.url !== "https://edited.test/mcp" || server.entry.headers.Authorization !== "${secret:direct-server-authorization}") {
+            throw new Error("Config save did not contain the edited server");
+          }
+          if (server.entry.oauth.clientName !== "My Custom Client") {
+            throw new Error("Config save did not preserve the OAuth client name");
+          }
+          return "{}";
         }
         if (command === "app_info") {
           return {

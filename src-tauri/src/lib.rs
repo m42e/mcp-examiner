@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
 use mcp_examiner_core::{
-    AppInfo, ConfigSourceKind, ConnectionSnapshot, HttpObservation, ImportResult,
-    OAuthCredentialStore, ProtocolEvent, Redactor, ResolutionContext, RunProgress, ServerProfile,
-    SessionManager, TestRunResult, TransportConfig, import_config, parse_test_set,
+    AppInfo, ConfigSourceKind, ConfigUpdateRequest, ConnectionSnapshot, HttpObservation,
+    ImportResult, OAuthCredentialStore, ProtocolEvent, Redactor, ResolutionContext, RunProgress,
+    ServerProfile, SessionManager, TestRunResult, TransportConfig, import_config, parse_test_set,
     render_html_report, render_yaml_report, resolve_profile, run_test_set_with_oauth_store,
+    save_config,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -126,6 +127,21 @@ fn write_document(request: WriteDocumentRequest) -> Result<String, String> {
     std::fs::write(&path, request.content).map_err(|error| error.to_string())?;
     path.canonicalize()
         .map(|path| path.to_string_lossy().into_owned())
+        .map_err(|error| error.to_string())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveConfigRequest {
+    path: String,
+    #[serde(flatten)]
+    update: ConfigUpdateRequest,
+}
+
+/// Applies server changes to a configuration file and returns its new content.
+#[tauri::command]
+fn save_server_config(request: SaveConfigRequest) -> Result<String, String> {
+    save_config(std::path::Path::new(&request.path), &request.update)
         .map_err(|error| error.to_string())
 }
 
@@ -433,6 +449,7 @@ pub fn run() {
             app_info,
             read_document,
             write_document,
+            save_server_config,
             list_secrets,
             set_secret,
             get_secret,

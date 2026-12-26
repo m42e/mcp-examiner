@@ -31,39 +31,36 @@ pub fn import_config(
     let mut profiles = Vec::new();
     let mut diagnostics = Vec::new();
 
-    if let Some(servers) = root.get("servers").and_then(Value::as_object) {
-        import_server_map(
-            servers,
-            source_kind.clone(),
-            path.as_deref(),
-            None,
-            &mut profiles,
-            &mut diagnostics,
-        );
-    } else if let Some(servers) = root.get("mcpServers").and_then(Value::as_object) {
-        import_server_map(
-            servers,
-            source_kind.clone(),
-            path.as_deref(),
-            None,
-            &mut profiles,
-            &mut diagnostics,
-        );
-    } else if let Some(projects) = root.get("projects").and_then(Value::as_object) {
-        for (project_path, project) in projects {
-            if let Some(servers) = project.get("mcpServers").and_then(Value::as_object) {
-                import_server_map(
-                    servers,
-                    ConfigSourceKind::Claude,
-                    path.as_deref(),
-                    Some(project_path),
-                    &mut profiles,
-                    &mut diagnostics,
-                );
-            }
-        }
-    } else {
+    let top_level = root
+        .get("servers")
+        .and_then(Value::as_object)
+        .or_else(|| root.get("mcpServers").and_then(Value::as_object));
+    let projects = root.get("projects").and_then(Value::as_object);
+    if top_level.is_none() && projects.is_none() {
         return Err(ConfigImportError::MissingServers);
+    }
+
+    if let Some(servers) = top_level {
+        import_server_map(
+            servers,
+            source_kind.clone(),
+            path.as_deref(),
+            None,
+            &mut profiles,
+            &mut diagnostics,
+        );
+    }
+    for (project_path, project) in projects.into_iter().flatten() {
+        if let Some(servers) = project.get("mcpServers").and_then(Value::as_object) {
+            import_server_map(
+                servers,
+                ConfigSourceKind::Claude,
+                path.as_deref(),
+                Some(project_path),
+                &mut profiles,
+                &mut diagnostics,
+            );
+        }
     }
 
     let inputs = parse_top_level_inputs(root, &mut diagnostics);
@@ -103,6 +100,22 @@ fn import_server_map(
     diagnostics: &mut Vec<ImportDiagnostic>,
 ) {
     for (name, value) in servers {
+        // Profiles are addressed by name, so a second server with the same name
+        // (for example in another Claude project) cannot be told apart.
+        if let Some(existing) = profiles.iter().find(|profile| &profile.name == name) {
+            diagnostics.push(diagnostic(
+                DiagnosticLevel::Warning,
+                Some(name),
+                None,
+                format!(
+                    "Skipped the entry in {}: a server with this name was already loaded from {}",
+                    scope_label(scope),
+                    scope_label(existing.source.scope.as_deref()),
+                ),
+            ));
+            continue;
+        }
+
         let Some(server) = value.as_object() else {
             diagnostics.push(diagnostic(
                 DiagnosticLevel::Error,
@@ -138,6 +151,13 @@ fn import_server_map(
             )),
         }
     }
+}
+
+fn scope_label(scope: Option<&str>) -> String {
+    scope.map_or_else(
+        || "the top-level server list".to_owned(),
+        |scope| format!("project '{scope}'"),
+    )
 }
 
 fn parse_server(name: &str, server: &Map<String, Value>) -> Result<TransportConfig, String> {
@@ -508,6 +528,33 @@ mod tests {
             result.profiles[1].transport,
             TransportConfig::Websocket { .. }
         ));
+    }
+
+    #[test]
+    fn imports_top_level_and_project_servers_and_reports_name_clashes() {
+        let input = r#"{
+            "mcpServers": { "shared": { "command": "global" } },
+            "projects": {
+                "/a": { "mcpServers": {
+                    "shared": { "command": "project" },
+                    "only-a": { "command": "a" }
+                } },
+                "/b": {}
+            }
+        }"#;
+
+        let result = import_config(input, ConfigSourceKind::Auto, None).unwrap();
+
+        let names = result
+            .profiles
+            .iter()
+            .map(|profile| profile.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["shared", "only-a"]);
+        assert_eq!(result.profiles[0].source.scope, None);
+        assert_eq!(result.diagnostics.len(), 1);
+        assert_eq!(result.diagnostics[0].server.as_deref(), Some("shared"));
+        assert!(result.diagnostics[0].message.contains("project '/a'"));
     }
 
     #[test]

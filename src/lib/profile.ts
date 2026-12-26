@@ -1,4 +1,5 @@
 import type {
+  ConfigInputDefinition,
   ProtocolSelection,
   ServerProfile,
   TransportConfig,
@@ -218,36 +219,135 @@ export function draftProfile(draft: ServerDraft, sourcePath: string | null): Ser
   };
 }
 
-export function serializeProfiles(profiles: ServerProfile[]) {
-  const mcpServers = Object.fromEntries(profiles.map((profile) => {
-    const protocolEra = profile.protocol.mode === "auto"
-      ? "auto"
-      : profile.protocol.mode === "modern"
-        ? "modern"
-        : profile.protocol.mode === "exact"
-          ? profile.protocol.version
-          : "legacy";
-    const timeout = profile.timeoutMs ?? undefined;
-    if (profile.transport.type === "stdio") {
-      return [profile.name, {
+/** The config file entry a profile was loaded from or last saved to. */
+export type SavedServer = {
+  path: string;
+  name: string;
+  scope: string | null;
+  entry: string;
+};
+
+type ServerUpdate = {
+  name: string;
+  previousName: string | null;
+  scope: string | null;
+  entry: Record<string, unknown>;
+};
+
+export type ConfigUpdate = {
+  path: string;
+  servers: ServerUpdate[];
+  inputs: ConfigInputDefinition[];
+  replaceExisting: boolean;
+};
+
+/** Config file entry for a profile. Settings left at their default are omitted. */
+export function serverEntry(profile: ServerProfile): Record<string, unknown> {
+  const { transport, protocol } = profile;
+  const shared = {
+    protocolEra: protocol.mode === "auto"
+      ? undefined
+      : protocol.mode === "exact"
+        ? protocol.version
+        : protocol.mode,
+    timeout: profile.timeoutMs ?? undefined,
+  };
+  const entry = transport.type === "stdio"
+    ? {
         type: "stdio",
-        command: profile.transport.command,
-        args: profile.transport.args,
-        cwd: profile.transport.cwd ?? undefined,
-        env: profile.transport.env,
-        envFile: profile.transport.envFile ?? undefined,
-        protocolEra,
-        timeout,
-      }];
+        command: transport.command,
+        args: transport.args.length > 0 ? transport.args : undefined,
+        cwd: transport.cwd ?? undefined,
+        env: nonEmptyObject(transport.env),
+        envFile: transport.envFile ?? undefined,
+        ...shared,
+      }
+    : {
+        type: transport.type === "websocket" ? "ws" : transport.type,
+        url: transport.url,
+        headers: nonEmptyObject(transport.headers),
+        oauth: transport.type !== "websocket" && transport.oauth
+          ? nonEmptyObject(Object.fromEntries(
+              Object.entries(transport.oauth).filter(([, value]) => value !== null && value !== false),
+            ))
+          : undefined,
+        ...shared,
+      };
+  return Object.fromEntries(Object.entries(entry).filter(([, value]) => value !== undefined));
+}
+
+function nonEmptyObject<T extends object>(value: T) {
+  return Object.keys(value).length > 0 ? value : undefined;
+}
+
+export function savedServer(
+  profile: ServerProfile,
+  path: string,
+  scope: string | null = profile.source.scope,
+): SavedServer {
+  return { path, name: profile.name, scope, entry: JSON.stringify(serverEntry(profile)) };
+}
+
+export function hasUnsavedChanges(profile: ServerProfile, saved: SavedServer | undefined) {
+  return !saved
+    || saved.name !== profile.name
+    || saved.entry !== JSON.stringify(serverEntry(profile));
+}
+
+/**
+ * Updates that write changed profiles back to the files they came from. New
+ * profiles go to `newServerPath`. Unchanged servers are never written.
+ */
+export function planSave(
+  profiles: ServerProfile[],
+  savedServers: Record<string, SavedServer>,
+  inputs: Record<string, ConfigInputDefinition[]>,
+  newServerPath: string,
+): ConfigUpdate[] {
+  const updates = new Map<string, ConfigUpdate>();
+  for (const profile of profiles) {
+    const saved = savedServers[profile.name];
+    if (!hasUnsavedChanges(profile, saved)) continue;
+    addToUpdate(updates, saved?.path ?? newServerPath, profile, saved, inputs, false);
+  }
+  return [...updates.values()];
+}
+
+/** Update that writes every profile to one file, chosen through "Save as". */
+export function planSaveAs(
+  profiles: ServerProfile[],
+  savedServers: Record<string, SavedServer>,
+  inputs: Record<string, ConfigInputDefinition[]>,
+  path: string,
+): ConfigUpdate {
+  const updates = new Map<string, ConfigUpdate>();
+  for (const profile of profiles) {
+    const saved = savedServers[profile.name];
+    addToUpdate(updates, path, profile, saved?.path === path ? saved : undefined, inputs, true);
+  }
+  return updates.get(path) ?? { path, servers: [], inputs: [], replaceExisting: true };
+}
+
+function addToUpdate(
+  updates: Map<string, ConfigUpdate>,
+  path: string,
+  profile: ServerProfile,
+  saved: SavedServer | undefined,
+  inputs: Record<string, ConfigInputDefinition[]>,
+  replaceExisting: boolean,
+) {
+  const update = updates.get(path) ?? { path, servers: [], inputs: [], replaceExisting };
+  updates.set(path, update);
+  update.servers.push({
+    name: profile.name,
+    previousName: saved?.name ?? null,
+    scope: saved?.scope ?? null,
+    entry: serverEntry(profile),
+  });
+  const referenced = referencedInputIds(profile);
+  for (const input of inputs[profile.name] ?? []) {
+    if (referenced.has(input.id) && !update.inputs.some((known) => known.id === input.id)) {
+      update.inputs.push(input);
     }
-    return [profile.name, {
-      type: profile.transport.type === "websocket" ? "ws" : profile.transport.type,
-      url: profile.transport.url,
-      headers: profile.transport.headers,
-      ...(profile.transport.type !== "websocket" && profile.transport.oauth ? { oauth: profile.transport.oauth } : {}),
-      protocolEra,
-      timeout,
-    }];
-  }));
-  return JSON.stringify({ mcpServers }, null, 2);
+  }
 }

@@ -8,7 +8,7 @@ The import editor accepts JSON and can normalize several common MCP client forma
 
 ![Import servers dialog](assets/import-dialog.png)
 
-Imported profiles are normalized into the app's internal format. Saving from the server rail writes the live normalized list as an MCP JSON configuration. The active path is shown in the title bar and recent configuration paths are available from the title bar menu.
+Imported profiles are normalized into the app's internal format. Saving from the server rail writes changed servers back to the files they came from. The active path is shown in the title bar and recent configuration paths are available from the title bar menu.
 
 ## Add or edit a profile
 
@@ -62,6 +62,10 @@ The **Console** tab keeps the current connection error and related runtime messa
 
 ## Save configuration
 
-Use the server rail save button to write the current normalized profiles. **Save as** chooses a new JSON path. A server profile is marked dirty when it is added, edited, or its protocol selection changes; saving clears the dirty state.
+Use the server rail save button to write changed servers back to the configuration files they were loaded from. New servers go to the most recently opened file. Only those entries change: unchanged servers, fields the app does not know, `inputs`, and everything else in files such as `~/.claude.json` or VS Code's `mcp.json` are kept. A file that is no longer valid JSON is not overwritten.
+
+**Save as** writes all servers in the workspace, and the inputs they refer to, to the chosen JSON file. If that file already exists, servers with the same name are replaced and the rest of the file is kept.
+
+A server profile is marked dirty when it is added, edited, or its protocol selection changes; saving clears the dirty state.
 
 The app does not write resolved secret values into configuration files. Imported credential-bearing values are normalized and redacted where they leave the secure runtime boundary.

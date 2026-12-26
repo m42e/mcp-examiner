@@ -16,11 +16,15 @@ import type {
 import {
   draftProfile,
   emptyServerDraft,
+  hasUnsavedChanges,
+  planSave,
+  planSaveAs,
   profileDraft,
   protocolFromValue,
   referencedInputIds,
   referencedSecretIds,
-  serializeProfiles,
+  savedServer,
+  type SavedServer,
   type ServerDraft,
   type ServerEditorState,
 } from "./lib/profile";
@@ -146,8 +150,11 @@ function App() {
   const [query, setQuery] = useState("");
   const [showImport, setShowImport] = useState(false);
   const [importContent, setImportContent] = useState(exampleConfig);
-  const [importPath, setImportPath] = useState<string | null>(null);
-  const [configDirty, setConfigDirty] = useState(false);
+  // File shown in the import dialog, with its content as last read or written.
+  const [importFile, setImportFile] = useState<{ path: string; content: string } | null>(null);
+  // File that receives servers which do not belong to a file yet.
+  const [workspacePath, setWorkspacePath] = useState<string | null>(null);
+  const [savedServers, setSavedServers] = useState<Record<string, SavedServer>>({});
   const [importSource, setImportSource] =
     useState<ConfigSourceKind>("auto");
   const [importResult, setImportResult] = useState<ImportResult | null>(null);
@@ -226,6 +233,10 @@ function App() {
       }
     : {};
 
+  const configDirty = profiles.some((profile) =>
+    hasUnsavedChanges(profile, savedServers[profile.name]),
+  );
+
   const filteredProfiles = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
     if (!normalizedQuery) return profiles;
@@ -288,8 +299,9 @@ function App() {
     });
     if (!path) return;
     try {
-      setImportContent(await invoke<string>("read_document", { path }));
-      setImportPath(path);
+      const content = await invoke<string>("read_document", { path });
+      setImportContent(content);
+      setImportFile({ path, content });
       setImportResult(null);
       setImportError(null);
     } catch (error) {
@@ -299,7 +311,7 @@ function App() {
 
   async function saveConfigFile() {
     const path = await saveDialog({
-      defaultPath: importPath ?? "mcp.json",
+      defaultPath: importFile?.path ?? "mcp.json",
       filters: [{ name: "MCP configuration", extensions: ["json"] }],
     });
     if (!path) return;
@@ -307,7 +319,7 @@ function App() {
       const savedPath = await invoke<string>("write_document", {
         request: { path, content: importContent },
       });
-      setImportPath(savedPath);
+      setImportFile({ path: savedPath, content: importContent });
       rememberRecentConfig(savedPath);
       setImportError(null);
     } catch (error) {
@@ -322,7 +334,16 @@ function App() {
     ].slice(0, maxRecentConfigs));
   }
 
-  function installImport(result: ImportResult) {
+  /** `path` is the file that holds exactly these servers, if there is one. */
+  function installImport(result: ImportResult, path: string | null) {
+    setSavedServers((current) => {
+      const next = { ...current };
+      for (const profile of result.profiles) {
+        if (path) next[profile.name] = savedServer(profile, path);
+        else delete next[profile.name];
+      }
+      return next;
+    });
     const definitions = result.inputs ?? [];
     setOauthRequiredNames((current) => {
       const next = { ...current };
@@ -364,9 +385,12 @@ function App() {
 
   function acceptImport() {
     if (!importResult) return;
-    installImport(importResult);
-    setConfigDirty(true);
-    if (importPath) rememberRecentConfig(importPath);
+    const isUnedited = importFile?.content === importContent;
+    installImport(importResult, isUnedited ? importFile.path : null);
+    if (importFile) {
+      setWorkspacePath(importFile.path);
+      rememberRecentConfig(importFile.path);
+    }
     setShowImport(false);
     setImportResult(null);
   }
@@ -383,11 +407,12 @@ function App() {
         source: "auto",
       });
       setImportContent(content);
-      setImportPath(path);
+      setImportFile({ path, content });
+      setImportResult(null);
       setImportError(null);
+      setWorkspacePath(path);
       rememberRecentConfig(path);
-      installImport(result);
-      setConfigDirty(false);
+      installImport(result, path);
     } catch (error) {
       reportConnectionError(error);
     }
@@ -403,22 +428,37 @@ function App() {
   }
 
   async function saveWorkspaceConfig(saveAs = false): Promise<boolean> {
-    const path = saveAs || !importPath
-      ? await saveDialog({
-          defaultPath: importPath ?? "mcp.json",
-          filters: [{ name: "MCP configuration", extensions: ["json"] }],
-        })
-      : importPath;
-    if (!path) return false;
-    const content = serializeProfiles(profiles);
-    try {
-      const savedPath = await invoke<string>("write_document", {
-        request: { path, content },
+    const hasNewServers = profiles.some((profile) => !savedServers[profile.name]);
+    let path = workspacePath;
+    if (saveAs || (!path && hasNewServers)) {
+      path = await saveDialog({
+        defaultPath: workspacePath ?? "mcp.json",
+        filters: [{ name: "MCP configuration", extensions: ["json"] }],
       });
-      setImportContent(content);
-      setImportPath(savedPath);
-      rememberRecentConfig(savedPath);
-      setConfigDirty(false);
+      if (!path) return false;
+    }
+    const updates = saveAs && path
+      ? [planSaveAs(profiles, savedServers, profileInputs, path)]
+      : planSave(profiles, savedServers, profileInputs, path ?? "");
+    try {
+      for (const update of updates) {
+        const content = await invoke<string>("save_server_config", { request: update });
+        const written = new Map(update.servers.map((server) => [server.name, server.scope]));
+        setSavedServers((current) => {
+          const next = { ...current };
+          for (const profile of profiles) {
+            const scope = written.get(profile.name);
+            if (scope !== undefined) next[profile.name] = savedServer(profile, update.path, scope);
+          }
+          return next;
+        });
+        if (importFile?.path === update.path) {
+          if (importContent === importFile.content) setImportContent(content);
+          setImportFile({ path: update.path, content });
+        }
+        rememberRecentConfig(update.path);
+      }
+      if (path) setWorkspacePath(path);
       return true;
     } catch (error) {
       reportConnectionError(error);
@@ -427,7 +467,9 @@ function App() {
   }
 
   async function saveServerDraft(draft: ServerDraft, originalName: string | null) {
-    const profile = draftProfile(draft, importPath);
+    const profile = draftProfile(draft, workspacePath);
+    const original = profiles.find((candidate) => candidate.name === originalName);
+    if (original) profile.source = original.source;
     if (!profile.name) throw new Error("Server name is required.");
     if (profile.transport.type === "stdio" && !profile.transport.command) {
       throw new Error("Command is required for stdio servers.");
@@ -455,7 +497,6 @@ function App() {
     setProfiles((current) => originalName
       ? current.map((candidate) => candidate.name === originalName ? profile : candidate)
       : [...current, profile]);
-    setConfigDirty(true);
     setOauthRequiredNames((current) => {
       const next = { ...current };
       if (originalName) delete next[originalName];
@@ -463,6 +504,17 @@ function App() {
       return next;
     });
     if (originalName && originalName !== profile.name) {
+      setSavedServers((current) => {
+        const next = { ...current };
+        if (current[originalName]) next[profile.name] = current[originalName];
+        delete next[originalName];
+        return next;
+      });
+      setProfileInputs((current) => {
+        const next = { ...current, [profile.name]: current[originalName] ?? [] };
+        delete next[originalName];
+        return next;
+      });
       setTestDocuments((current) => {
         const next = { ...current, [profile.name]: current[originalName] ?? emptyTestDocument };
         delete next[originalName];
@@ -491,7 +543,6 @@ function App() {
 
   function updateProtocol(value: string) {
     if (!selectedProfile) return;
-    setConfigDirty(true);
     setProfiles((current) =>
       current.map((profile) =>
         profile.name === selectedProfile.name
@@ -893,15 +944,21 @@ function App() {
       {showImport && (
         <ImportDialog
           content={importContent}
-          path={importPath}
+          path={importFile?.path ?? null}
           source={importSource}
           result={importResult}
           error={importError}
           isImporting={isImporting}
-          onContentChange={setImportContent}
+          onContentChange={(content) => {
+            setImportContent(content);
+            setImportResult(null);
+          }}
           onLoad={loadConfigFile}
           onSave={saveConfigFile}
-          onSourceChange={setImportSource}
+          onSourceChange={(source) => {
+            setImportSource(source);
+            setImportResult(null);
+          }}
           onPreview={previewImport}
           onAccept={acceptImport}
           onClose={() => {
