@@ -626,3 +626,26 @@ async fn reports_an_sse_server_that_ends_during_a_call() {
         .report();
     assert_eq!(error.kind, ErrorKind::ConnectionClosed, "{error}");
 }
+
+#[tokio::test]
+async fn records_why_an_unanswered_request_ended() {
+    // Accepts connections, but never answers.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let old_transport = TransportConfig::Sse {
+        url: url.clone(),
+        headers: BTreeMap::new(),
+        oauth: None,
+    };
+    for transport in [http_transport(url), old_transport] {
+        let manager = SessionManager::default();
+        let error = promptly(manager.connect(&profile("silent", transport, Some(300))))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, ProtocolError::ConnectTimeout(300)));
+        let observations = manager.http_observations("silent").await;
+        assert_eq!(observations.len(), 1);
+        assert!(observations[0].error.is_some(), "{observations:?}");
+        assert!(observations[0].duration_ms.is_some());
+    }
+}

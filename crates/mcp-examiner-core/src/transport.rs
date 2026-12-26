@@ -224,6 +224,18 @@ impl TransportRecorder {
         }
     }
 
+    /// Aborted requests cannot always record their end themselves.
+    pub(crate) fn finish_unanswered(&self, reason: &str) {
+        let mut state = self.state.lock().expect("transport recorder poisoned");
+        let elapsed_ms = state.started.elapsed().as_millis() as u64;
+        for observation in &mut state.observations {
+            if observation.duration_ms.is_none() && observation.error.is_none() {
+                observation.duration_ms = Some(elapsed_ms.saturating_sub(observation.elapsed_ms));
+                observation.error = Some(reason.to_owned());
+            }
+        }
+    }
+
     fn record_response_headers(&self, index: usize, status: StatusCode, headers: &HeaderMap) {
         let mut state = self.state.lock().expect("transport recorder poisoned");
         let elapsed_ms = state.started.elapsed().as_millis() as u64;

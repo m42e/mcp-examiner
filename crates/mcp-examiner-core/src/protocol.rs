@@ -1001,7 +1001,7 @@ async fn open_http_session(
 ) -> Result<(LiveSession, HttpRequestControl), ProtocolError> {
     let control = HttpRequestControl::new(request_timeout + HTTP_TIMEOUT_MARGIN);
     // Stops a request that is still waiting when connecting fails or is cancelled.
-    let abort_on_drop = AbortOnDrop(Some(control.clone()));
+    let abort_on_drop = AbortOnDrop(Some((control.clone(), recorder.clone())));
     let session = await_connection(
         async {
             let (client_info, lifecycle, _) = protocol_setup(&protocol)?;
@@ -1059,7 +1059,7 @@ where
     .map_err(ProtocolError::from)
 }
 
-struct AbortOnDrop(Option<HttpRequestControl>);
+struct AbortOnDrop(Option<(HttpRequestControl, TransportRecorder)>);
 
 impl AbortOnDrop {
     fn disarm(mut self) {
@@ -1069,8 +1069,9 @@ impl AbortOnDrop {
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
-        if let Some(control) = &self.0 {
+        if let Some((control, recorder)) = &self.0 {
             control.abort_all();
+            recorder.finish_unanswered("the connection attempt ended before the server responded");
         }
     }
 }
