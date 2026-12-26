@@ -25,6 +25,7 @@ import {
   referencedInputIds,
   referencedSecretIds,
   savedServer,
+  serverEntry,
   type SavedServer,
   type ServerDraft,
   type ServerEditorState,
@@ -38,6 +39,7 @@ import {
 import { discoveryErrorsForTab, discoveryErrorTitle } from "./lib/discovery";
 import { confirmAction } from "./lib/confirm";
 import { forgetKept } from "./lib/kept";
+import { cancelRequests } from "./lib/requests";
 import { importNotice, type Notice } from "./lib/notice";
 import { errorReport, errorText, isAuthorizationRequired, isCancelled } from "./lib/errors";
 import { isTauriRuntime } from "./lib/tauri";
@@ -370,8 +372,37 @@ function App() {
     ].slice(0, maxRecentConfigs));
   }
 
-  /** `path` is the file that holds exactly these servers, if there is one. */
-  function installImport(result: ImportResult, path: string | null) {
+  /**
+   * `path` is the file that holds exactly these servers, if there is one.
+   * Returns whether they were taken over.
+   */
+  async function installImport(result: ImportResult, path: string | null): Promise<boolean> {
+    const existing = new Map(profiles.map((profile) => [profile.name, profile]));
+    // Opening a file again keeps the connection and input of unchanged servers.
+    const isUnchanged = (profile: ServerProfile) => {
+      const current = existing.get(profile.name);
+      const saved = savedServers[profile.name];
+      return current !== undefined && saved?.path === path && saved.scope === profile.source.scope
+        && JSON.stringify(serverEntry(current)) === JSON.stringify(serverEntry(profile));
+    };
+    const changed = result.profiles.filter((profile) => !isUnchanged(profile));
+    const discarded = [
+      ...changed.map((profile) => existing.get(profile.name)).filter((current) =>
+        current !== undefined && hasUnsavedChanges(current, savedServers[current.name]),
+      ).map((current) => current?.name),
+      ...removedServers.filter((removed) => removed.path === path).map((removed) => removed.name),
+    ];
+    if (discarded.length > 0 && !(await confirmAction({
+      title: "Discard unsaved changes?",
+      message: `These servers are replaced by the ones in the configuration: ${[...new Set(discarded)].join(", ")}`,
+      action: "Discard",
+    }))) return false;
+    for (const { name } of changed) {
+      forgetKept(name);
+      if (connectingNames[name]) await cancelRequests(name).catch(() => undefined);
+      if (connections[name]) await closeConnection(name);
+    }
+
     setSavedServers((current) => {
       const next = { ...current };
       for (const profile of result.profiles) {
@@ -380,7 +411,6 @@ function App() {
       }
       return next;
     });
-    result.profiles.forEach((profile) => forgetKept(profile.name));
     // Loading a file brings back what was removed from it.
     setRemovedServers((current) => current.filter((removed) => removed.path !== path));
     const definitions = result.inputs ?? [];
@@ -408,7 +438,9 @@ function App() {
       );
       return [
         ...current.filter((profile) => !importedNames.has(profile.name)),
-        ...result.profiles,
+        ...result.profiles.map((profile) =>
+          changed.includes(profile) ? profile : existing.get(profile.name) ?? profile,
+        ),
       ];
     });
     setTestDocuments((current) => {
@@ -425,12 +457,13 @@ function App() {
     });
     setSelectedName(result.profiles[0]?.name ?? null);
     setActiveTab("overview");
+    return true;
   }
 
-  function acceptImport() {
+  async function acceptImport() {
     if (!importResult) return;
     const isUnedited = importFile?.content === importContent;
-    installImport(importResult, isUnedited ? importFile.path : null);
+    if (!(await installImport(importResult, isUnedited ? importFile.path : null))) return;
     if (importFile) {
       setWorkspacePath(importFile.path);
       rememberRecentConfig(importFile.path);
@@ -450,13 +483,13 @@ function App() {
         content,
         source: "auto",
       });
+      if (!(await installImport(result, path))) return;
       setImportContent(content);
       setImportFile({ path, content });
       setImportResult(null);
       setImportError(null);
       setWorkspacePath(path);
       rememberRecentConfig(path);
-      installImport(result, path);
       setNotice(importNotice(path, result.diagnostics));
     } catch (error) {
       reportError(`Could not open ${path}`, error);
@@ -856,18 +889,20 @@ function App() {
     }
   }
 
+  async function closeConnection(serverName: string) {
+    try {
+      await invoke("disconnect_server", { request: { serverName } });
+    } catch (error) {
+      reportError(`Could not disconnect ${serverName} cleanly`, error);
+    }
+    // The session is gone even if the server did not stop cleanly.
+    setConnections((current) => omit(current, serverName));
+  }
+
   async function disconnectSelected() {
     if (!selectedProfile || !selectedConnection) return;
     clearConnectionError(selectedProfile.name);
-    try {
-      await invoke("disconnect_server", {
-        request: { serverName: selectedProfile.name },
-      });
-    } catch (error) {
-      reportError(`Could not disconnect ${selectedProfile.name} cleanly`, error);
-    }
-    // The session is gone even if the server did not stop cleanly.
-    setConnections((current) => omit(current, selectedProfile.name));
+    await closeConnection(selectedProfile.name);
     await refreshProtocolCount(selectedProfile.name);
     setActiveTab("overview");
   }

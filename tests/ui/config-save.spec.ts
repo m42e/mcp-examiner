@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { httpProfile, mockBackend, openRecent } from "./backend";
+import { connect, httpProfile, mockBackend, openRecent, snapshot } from "./backend";
 
 type SaveRequest = {
   path: string;
@@ -156,4 +156,47 @@ test("deletes removed servers from their file with the next save", async ({ page
     removed: [{ name: "a-two", scope: "/project" }, { name: "a-one", scope: null }],
     inputs: [],
   }]);
+});
+
+test("asks before opening a file discards unsaved changes", async ({ page }) => {
+  await mockConfigFiles(page);
+  const rowUrl = page.locator(".server-identity p");
+  const question = page.getByRole("alertdialog", { name: "Discard unsaved changes?" });
+  await openRecent(page, "a.json");
+  await editServer(page, "a-two", "URL", "https://edited.test/mcp");
+  await openRecent(page, "a.json");
+  await expect(question).toContainText("a-two");
+  await expect(question).not.toContainText("a-one");
+  await question.getByRole("button", { name: "Cancel" }).click();
+  await expect(rowUrl).toHaveText("https://edited.test/mcp");
+
+  await openRecent(page, "a.json");
+  await question.getByRole("button", { name: "Discard" }).click();
+  await page.locator(".server-row").filter({ hasText: "a-two" }).click();
+  await expect(rowUrl).toHaveText("https://a-two.test/${input:region}");
+  // Nothing is lost any more.
+  await openRecent(page, "a.json");
+  await expect(question).toHaveCount(0);
+});
+
+test("keeps unchanged servers connected when their file is opened again", async ({ page }) => {
+  const disconnected: unknown[] = [];
+  const configs = { "/tmp/a.json": { profiles: [httpProfile("same"), httpProfile("other")] } };
+  await mockBackend(page, {
+    configs,
+    commands: {
+      connect_server: ({ profile }) => snapshot((profile as { name: string }).name),
+      disconnect_server: ({ request }) => { disconnected.push(request); return null; },
+    },
+  });
+  await openRecent(page, "a.json");
+  await connect(page);
+  await expect(page.locator(".status-dot-connected")).toHaveCount(1);
+  await page.locator(".server-row").filter({ hasText: "other" }).click();
+  await connect(page);
+  await expect(page.locator(".status-dot-connected")).toHaveCount(2);
+  configs["/tmp/a.json"].profiles[1] = httpProfile("other", "https://changed.test/mcp");
+  await openRecent(page, "a.json");
+  await expect(page.locator(".status-dot-connected")).toHaveCount(1);
+  expect(disconnected).toEqual([{ serverName: "other" }]);
 });
