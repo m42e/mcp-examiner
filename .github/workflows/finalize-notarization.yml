@@ -88,7 +88,8 @@ jobs:
 
             tag="$(jq -r '.tag' "$metadata_file")"
             target="$(jq -r '.target' "$metadata_file")"
-            asset_name="$(jq -r '.asset_name' "$metadata_file")"
+            # GitHub replaces spaces in asset names.
+            asset_name="$(jq -r '.asset_name' "$metadata_file" | tr ' ' '.')"
             submission_id="$(jq -r '.submission_id' "$metadata_file")"
             response_file="$workdir/notary-info.json"
 
@@ -120,7 +121,28 @@ jobs:
                   continue
                 fi
 
-                if ! gh release upload "$tag" -R "$GH_REPO" --clobber "$asset_path"; then
+                # Stapling changes the file, so its checksum must be replaced too.
+                sums_path="$workdir/SHA256SUMS"
+                if ! gh release download "$tag" -R "$GH_REPO" --pattern SHA256SUMS --output "$workdir/SHA256SUMS.old"; then
+                  echo "SHA256SUMS was not found for $tag; keeping $artifact_name."
+                  rm -rf "$workdir"
+                  continue
+                fi
+                checksum="$(shasum -a 256 "$asset_path" | cut -d ' ' -f 1)"
+                awk -v asset="$asset_name" -v checksum="$checksum" '
+                  {
+                    name = substr($0, 67)
+                    gsub(/ /, ".", name)
+                    print (name == asset ? checksum : $1) "  " name
+                  }
+                ' "$workdir/SHA256SUMS.old" > "$sums_path"
+                if ! grep -Fxq "$checksum  $asset_name" "$sums_path"; then
+                  echo "SHA256SUMS does not list $asset_name; keeping $artifact_name."
+                  rm -rf "$workdir"
+                  continue
+                fi
+
+                if ! gh release upload "$tag" -R "$GH_REPO" --clobber "$asset_path" "$sums_path"; then
                   echo "Release asset upload failed for $tag $target; keeping $artifact_name."
                   rm -rf "$workdir"
                   continue

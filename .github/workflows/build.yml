@@ -210,7 +210,7 @@ jobs:
           jq -n \
             --arg tag "$RELEASE_TAG" \
             --arg target "${{ matrix.target }}" \
-            --arg asset_name "$(basename "$dmg_path")" \
+            --arg asset_name "$(basename "$dmg_path" | tr ' ' '.')" \
             --arg submission_id "$submission_id" \
             --arg submitted_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             '{tag: $tag, target: $target, asset_name: $asset_name, submission_id: $submission_id, submitted_at: $submitted_at}' \
@@ -256,6 +256,14 @@ jobs:
             echo "::error::No release packages were staged"
             exit 1
           fi
+
+          # GitHub replaces spaces in asset names. SHA256SUMS needs the same names.
+          for package in "${packages[@]}"; do
+            name="$(basename "$package")"
+            if [[ "$name" == *" "* ]]; then
+              mv "$package" "$package_dir/${name// /.}"
+            fi
+          done
 
       - name: Create Linux ZIP package
         if: runner.os == 'Linux'
