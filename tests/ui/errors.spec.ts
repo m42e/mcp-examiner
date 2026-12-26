@@ -81,7 +81,7 @@ test("tells failed discovery from a server without tools", async ({ page }) => {
 
 test("explains why a test run could not connect", async ({ page }) => {
   await mockBackend(page, {
-    configs: { "/tmp/a.json": { profiles: [{ ...httpProfile("alpha"), trusted: true }] } },
+    configs: { "/tmp/a.json": { profiles: [httpProfile("alpha")] } },
     commands: { run_automated_test: () => failedRun("server exited") },
   });
   await openRecent(page, "a.json");

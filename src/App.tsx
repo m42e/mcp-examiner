@@ -40,6 +40,7 @@ import { forgetKept } from "./lib/kept";
 import { importNotice, type Notice } from "./lib/notice";
 import { errorReport, errorText, isAuthorizationRequired, isCancelled } from "./lib/errors";
 import { isTauriRuntime } from "./lib/tauri";
+import { isApproved, rememberApproval } from "./lib/trust";
 import type { TabId } from "./lib/tabs";
 import { EmptyWorkspace } from "./components/shell/EmptyWorkspace";
 import { Overview } from "./components/panels/Overview";
@@ -63,6 +64,7 @@ import { NoticeToast } from "./components/shell/NoticeToast";
 import { ProblemBanner } from "./components/primitives/ProblemBanner";
 import { ServerDialog } from "./components/dialogs/ServerDialog";
 import { SecretsDialog } from "./components/dialogs/SecretsDialog";
+import { TrustDialog } from "./components/dialogs/TrustDialog";
 import { ResolutionDialog } from "./components/dialogs/ResolutionDialog";
 import { ImportDialog } from "./components/dialogs/ImportDialog";
 
@@ -185,6 +187,7 @@ function App() {
     inputs: ConfigInputDefinition[];
     storedSecretIds: string[];
   } | null>(null);
+  const [trustRequest, setTrustRequest] = useState<ServerProfile | null>(null);
   const [serverEditor, setServerEditor] = useState<ServerEditorState | null>(null);
   const [secrets, setSecrets] = useState<SecretSummary[]>([]);
   const [oauthCredentials, setOauthCredentials] = useState<OAuthCredentialSummary[]>([]);
@@ -506,6 +509,8 @@ function App() {
     const profile = draftProfile(draft, workspacePath);
     const original = profiles.find((candidate) => candidate.name === originalName);
     if (original) profile.source = original.source;
+    // What users enter themselves does not need their approval.
+    profile.trusted = original ? original.trusted : true;
     if (!profile.name) throw new Error("Server name is required.");
     if (profile.transport.type === "stdio" && !profile.transport.command) {
       throw new Error("Command is required for stdio servers.");
@@ -593,16 +598,18 @@ function App() {
   async function connectSelected() {
     if (!selectedProfile || !isTauriRuntime()) return;
 
-    let profile = selectedProfile;
-    if (!profile.trusted) {
-      profile = { ...profile, trusted: true };
-      setProfiles((current) =>
-        current.map((candidate) =>
-          candidate.name === profile.name ? profile : candidate,
-        ),
-      );
-    }
+    if (selectedProfile.trusted) await continueConnection(selectedProfile);
+    else if (await isApproved(selectedProfile)) await trustAndConnect(selectedProfile);
+    else setTrustRequest(selectedProfile);
+  }
 
+  async function trustAndConnect(untrusted: ServerProfile) {
+    setTrustRequest(null);
+    await rememberApproval(untrusted);
+    const profile = { ...untrusted, trusted: true };
+    setProfiles((current) =>
+      current.map((candidate) => (candidate === untrusted ? profile : candidate)),
+    );
     await continueConnection(profile);
   }
 
@@ -1048,6 +1055,14 @@ function App() {
           onClose={() => setShowSecrets(false)}
         />
       )}
+      {trustRequest && (
+        <TrustDialog
+          profile={trustRequest}
+          onTrust={() => void trustAndConnect(trustRequest)}
+          onClose={() => setTrustRequest(null)}
+        />
+      )}
+
       {resolutionRequest && (
         <ResolutionDialog
           serverName={resolutionRequest.profile.name}

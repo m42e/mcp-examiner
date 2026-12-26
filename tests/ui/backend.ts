@@ -70,7 +70,7 @@ export function httpProfile(name: string, url = `https://${name}.test/mcp`, scop
     protocol: { mode: "auto", legacyVersion: "2025-11-25" },
     source: { kind: "generic", path: null, scope },
     timeoutMs: null,
-    trusted: false,
+    trusted: true,
   };
 }
 

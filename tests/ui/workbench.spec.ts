@@ -223,6 +223,7 @@ test("offers OAuth login only after the MCP server requires authorization", asyn
   await expect(page.getByRole("heading", { name: "OAuth discovery" })).toBeVisible();
 
   await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await page.getByRole("button", { name: "Trust and connect" }).click();
   await expect(page.getByRole("button", { name: "Cancel login" })).toBeVisible();
   await page.getByRole("button", { name: "Cancel login" }).click();
   await expect(page.getByRole("button", { name: "Retry with DCR" })).toBeVisible();
@@ -781,6 +782,7 @@ test("imports, connects, and exercises manual server primitives", async ({ page 
   await page.getByRole("button", { name: "Import 1" }).click();
 
   await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await page.getByRole("button", { name: "Trust and connect" }).click();
   await expect(page.getByRole("dialog", { name: "Start local server" })).toHaveCount(0);
   const resolutionDialog = page.getByRole("dialog", { name: "Connect to fixture" });
   await expect(resolutionDialog).toBeVisible();

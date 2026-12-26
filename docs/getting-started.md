@@ -44,7 +44,7 @@ Choose **Preview** before importing. The preview reports the number of profiles 
 1. Select a profile in the server rail.
 2. Review its transport, endpoint or command, and protocol selection in the server header.
 3. Choose **Connect**.
-4. Approve the profile when prompted. The first connection marks an imported profile as trusted for interactive calls and test runs.
+4. Check what an imported server does, such as the command it starts, and choose **Trust and connect**. This also allows test runs. The approval is remembered until the configuration of the server changes. Servers that you add yourself need no approval.
 5. Resolve any missing environment, header, or secret inputs in the connection dialog.
 
 For local servers, the process is started with the configured command, arguments, working directory, and environment. For remote servers, MCP Examiner connects using the configured URL and headers. OAuth-protected endpoints expose a **Log in** action only after the server requires authorization; see [OAuth and secret handling](oauth.md).
