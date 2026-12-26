@@ -36,6 +36,7 @@ import {
   type TestRunStateUpdate,
 } from "./lib/run";
 import { discoveryErrorsForTab, discoveryErrorTitle } from "./lib/discovery";
+import { confirmAction } from "./lib/confirm";
 import { forgetKept } from "./lib/kept";
 import { importNotice, type Notice } from "./lib/notice";
 import { errorReport, errorText, isAuthorizationRequired, isCancelled } from "./lib/errors";
@@ -160,6 +161,8 @@ function App() {
   // File that receives servers which do not belong to a file yet.
   const [workspacePath, setWorkspacePath] = useState<string | null>(null);
   const [savedServers, setSavedServers] = useState<Record<string, SavedServer>>({});
+  // Entries that are deleted from their files with the next save.
+  const [removedServers, setRemovedServers] = useState<SavedServer[]>([]);
   const [importSource, setImportSource] =
     useState<ConfigSourceKind>("auto");
   const [importResult, setImportResult] = useState<ImportResult | null>(null);
@@ -266,7 +269,7 @@ function App() {
     prompts: discoveryErrorsForTab(selectedConnection, "prompts").length > 0,
   };
 
-  const configDirty = profiles.some((profile) =>
+  const configDirty = removedServers.length > 0 || profiles.some((profile) =>
     hasUnsavedChanges(profile, savedServers[profile.name]),
   );
 
@@ -378,6 +381,8 @@ function App() {
       return next;
     });
     result.profiles.forEach((profile) => forgetKept(profile.name));
+    // Loading a file brings back what was removed from it.
+    setRemovedServers((current) => current.filter((removed) => removed.path !== path));
     const definitions = result.inputs ?? [];
     setOauthRequiredNames((current) => {
       const next = { ...current };
@@ -478,11 +483,12 @@ function App() {
       if (!path) return false;
     }
     const updates = saveAs && path
-      ? [planSaveAs(profiles, savedServers, profileInputs, path)]
-      : planSave(profiles, savedServers, profileInputs, path ?? "");
+      ? [planSaveAs(profiles, savedServers, profileInputs, path, removedServers)]
+      : planSave(profiles, savedServers, profileInputs, path ?? "", removedServers);
     try {
       for (const update of updates) {
         const content = await invoke<string>("save_server_config", { request: update });
+        setRemovedServers((current) => current.filter((removed) => removed.path !== update.path));
         const written = new Map(update.servers.map((server) => [server.name, server.scope]));
         setSavedServers((current) => {
           const next = { ...current };
@@ -583,6 +589,35 @@ function App() {
     setActiveTab("overview");
     setServerEditor(null);
     if (secretEntries.length > 0) void refreshSecrets();
+  }
+
+  async function removeSelected() {
+    if (!selectedProfile) return;
+    const { name } = selectedProfile;
+    const saved = savedServers[name];
+    if (!(await confirmAction({
+      title: `Remove ${name}?`,
+      message: saved
+        ? `It is deleted from ${saved.path} when you save the configuration.`
+        : "It was not saved to a file.",
+      action: "Remove",
+    }))) return;
+    if (saved) setRemovedServers((current) => [...current, saved]);
+    const remaining = profiles.filter((profile) => profile.name !== name);
+    setProfiles(remaining);
+    setSelectedName(remaining[0]?.name ?? null);
+    setActiveTab("overview");
+    clearConnectionError(name);
+    forgetKept(name);
+    setSavedServers((current) => omit(current, name));
+    setProfileInputs((current) => omit(current, name));
+    setEnteredInputs((current) => omit(current, name));
+    setOauthRequiredNames((current) => omit(current, name));
+    setOauthDcrFallbackInputs((current) => omit(current, name));
+    setProtocolCounts((current) => omit(current, name));
+    setTestCounts((current) => omit(current, name));
+    setTestDocuments((current) => omit(current, name));
+    setTestRuns((current) => omit(current, name));
   }
 
   function updateProtocol(value: string) {
@@ -901,6 +936,7 @@ function App() {
               oauthLoggingIn={oauthLoginName === selectedProfile.name}
               protocolVersions={appInfo.protocolVersions}
               onEdit={() => setServerEditor({ originalName: selectedProfile.name, draft: profileDraft(selectedProfile) })}
+              onRemove={() => void removeSelected()}
               onProtocolChange={updateProtocol}
               onOAuthLogin={loginSelectedWithOAuth}
               onOAuthDynamicFallback={() => void retryOAuthWithDynamicRegistration()}

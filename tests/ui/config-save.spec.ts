@@ -4,6 +4,7 @@ import { httpProfile, mockBackend, openRecent } from "./backend";
 type SaveRequest = {
   path: string;
   replaceExisting: boolean;
+  removed: { name: string; scope: string | null }[];
   servers: { name: string; previousName: string | null; scope: string | null; entry: Record<string, unknown> }[];
   inputs: { id: string }[];
 };
@@ -64,6 +65,7 @@ test("saves only changed servers, each to the file it came from", async ({ page 
     {
       path: "/tmp/a.json",
       replaceExisting: false,
+      removed: [],
       inputs: [],
       servers: [{
         name: "a-two",
@@ -75,6 +77,7 @@ test("saves only changed servers, each to the file it came from", async ({ page 
     {
       path: "/tmp/b.json",
       replaceExisting: false,
+      removed: [],
       inputs: [expect.objectContaining({ id: "region" })],
       servers: [{
         name: "b-renamed",
@@ -121,4 +124,36 @@ test("does not retarget saving when an import is cancelled, and previews edited 
   await expect.poll(() => saves.length).toBe(1);
   expect(saves[0].path).toBe("/tmp/a.json");
   expect(saves[0].servers.map((server) => server.name)).toEqual(["added"]);
+});
+
+test("deletes removed servers from their file with the next save", async ({ page }) => {
+  const saves = await mockConfigFiles(page);
+  const saveButton = page.getByRole("button", { name: "Save MCP configuration", exact: true });
+  await openRecent(page, "a.json");
+  await page.locator(".server-row").filter({ hasText: "a-two" }).click();
+  const remove = page.getByRole("button", { name: "Remove MCP server" });
+  const question = page.getByRole("alertdialog");
+  await remove.click();
+  await expect(question).toContainText("deleted from /tmp/a.json when you save");
+  await question.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.locator(".server-row")).toHaveCount(2);
+
+  await remove.click();
+  await question.getByRole("button", { name: "Remove" }).click();
+  await expect(page.locator(".server-row")).toHaveCount(1);
+  expect(saves).toEqual([]);
+
+  // Also when nothing is left.
+  await remove.click();
+  await question.getByRole("button", { name: "Remove" }).click();
+  await expect(page.locator(".server-row")).toHaveCount(0);
+  await saveButton.click();
+  await expect(saveButton).toBeDisabled();
+  expect(saves).toEqual([{
+    path: "/tmp/a.json",
+    replaceExisting: false,
+    servers: [],
+    removed: [{ name: "a-two", scope: "/project" }, { name: "a-one", scope: null }],
+    inputs: [],
+  }]);
 });

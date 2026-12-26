@@ -92,7 +92,7 @@ export function ServerRail({
         <div className="rail-actions">
           <button className="icon-button icon-button-dark" type="button" aria-label="Open MCP configuration" title="Open MCP configuration" onClick={onOpenConfig}><FileUp size={15} /></button>
           <div className="rail-save-menu" ref={saveMenuRef}>
-            <button className={saveButtonClassName} type="button" aria-label="Save MCP configuration" title={configDirty ? "Save MCP configuration (unsaved changes)" : saveFeedback ? "Configuration saved" : "Save MCP configuration"} onClick={() => { setSaveMenuOpen(false); void runSave(onSaveConfig); }} disabled={profiles.length === 0}><Save size={15} /></button>
+            <button className={saveButtonClassName} type="button" aria-label="Save MCP configuration" title={configDirty ? "Save MCP configuration (unsaved changes)" : saveFeedback ? "Configuration saved" : "Save MCP configuration"} onClick={() => { setSaveMenuOpen(false); void runSave(onSaveConfig); }} disabled={profiles.length === 0 && !configDirty}><Save size={15} /></button>
             <button className="icon-button icon-button-dark rail-save-menu-trigger" type="button" aria-label="Save MCP configuration options" title="Save MCP configuration options" aria-expanded={saveMenuOpen} aria-haspopup="menu" onClick={() => setSaveMenuOpen((open) => !open)} disabled={profiles.length === 0}><ChevronDown size={13} /></button>
             {saveMenuOpen && (
               <div className="rail-save-menu-panel" role="menu" aria-label="Save configuration">

@@ -24,6 +24,8 @@ HTTP + SSE and WebSocket servers can be imported, edited, and saved, but not con
 
 All profiles also have a protocol mode. **Auto negotiate** is the default; the dropdown can pin one of the revisions reported by `mcp-examiner versions`.
 
+**Remove MCP server** in the header takes a disconnected server out of the workspace. Its entry is deleted from the configuration file with the next save, everything else in the file is kept.
+
 Secret environment or header values can be marked for managed storage. The value is written to the OS keychain and the profile keeps only a reference. See [OAuth and secret handling](oauth.md) for the storage and redaction rules.
 
 ## Overview

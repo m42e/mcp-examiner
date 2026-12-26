@@ -73,10 +73,23 @@ pub struct ServerUpdate {
     pub entry: Map<String, Value>,
 }
 
+/// The entry of a server that was removed in the app.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerRemoval {
+    pub name: String,
+    /// Claude project path that holds the server. `None` for the top level.
+    #[serde(default)]
+    pub scope: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigUpdateRequest {
     pub servers: Vec<ServerUpdate>,
+    /// Entries to delete. This happens first, so that their names are free.
+    #[serde(default)]
+    pub removed: Vec<ServerRemoval>,
     /// Definitions of the inputs the servers refer to. Existing ones are kept.
     #[serde(default)]
     pub inputs: Vec<ConfigInputDefinition>,
@@ -120,6 +133,11 @@ pub fn update_config(
         .as_object_mut()
         .ok_or_else(|| ConfigUpdateError::NotAnObject("root".to_owned()))?;
 
+    for removal in &update.removed {
+        if let Some(servers) = existing_server_map(root, removal.scope.as_deref()) {
+            servers.shift_remove(&removal.name);
+        }
+    }
     for server in &update.servers {
         let servers = server_map(root, server.scope.as_deref())?;
         apply_server(servers, server, update.replace_existing)?;
@@ -142,6 +160,22 @@ fn server_map<'a>(
         None if root.get("servers").is_some_and(Value::is_object) => child_object(root, "servers"),
         None => child_object(root, "mcpServers"),
     }
+}
+
+/// Like [`server_map`], but does not add anything to the document.
+fn existing_server_map<'a>(
+    root: &'a mut Map<String, Value>,
+    scope: Option<&str>,
+) -> Option<&'a mut Map<String, Value>> {
+    let servers = match scope {
+        Some(scope) => root
+            .get_mut("projects")?
+            .get_mut(scope)?
+            .get_mut("mcpServers")?,
+        None if root.get("servers").is_some_and(Value::is_object) => root.get_mut("servers")?,
+        None => root.get_mut("mcpServers")?,
+    };
+    servers.as_object_mut()
 }
 
 fn child_object<'a>(
@@ -439,6 +473,47 @@ mod tests {
             update.replace_existing = true;
             assert!(update_config(original, &update).is_ok());
         }
+    }
+
+    #[test]
+    fn removes_only_the_given_entries() {
+        let original = r#"{"other":1,"mcpServers":{"a":{"command":"a"},"b":{"command":"b"}},"projects":{"/p":{"mcpServers":{"a":{"command":"pa"}}}}}"#;
+        let removal = |name: &str, scope: Option<&str>| ServerRemoval {
+            name: name.to_owned(),
+            scope: scope.map(str::to_owned),
+        };
+        let updated = update_config(
+            Some(original),
+            &ConfigUpdateRequest {
+                // A missing entry was already deleted by someone else.
+                removed: vec![removal("a", None), removal("a", Some("/gone"))],
+                ..ConfigUpdateRequest::default()
+            },
+        )
+        .unwrap();
+        let updated: Value = serde_json::from_str(&updated).unwrap();
+        assert_eq!(
+            updated,
+            json!({
+                "other": 1,
+                "mcpServers": {"b": {"command": "b"}},
+                "projects": {"/p": {"mcpServers": {"a": {"command": "pa"}}}}
+            })
+        );
+
+        // The name can be used again in the same update.
+        let reused = ConfigUpdateRequest {
+            removed: vec![removal("a", None)],
+            ..request(vec![ServerUpdate {
+                name: "a".to_owned(),
+                previous_name: Some("b".to_owned()),
+                scope: None,
+                entry: Map::from_iter([("command".to_owned(), json!("b"))]),
+            }])
+        };
+        let updated = update_config(Some(original), &reused).unwrap();
+        let updated: Value = serde_json::from_str(&updated).unwrap();
+        assert_eq!(updated["mcpServers"], json!({"a": {"command": "b"}}));
     }
 
     #[test]

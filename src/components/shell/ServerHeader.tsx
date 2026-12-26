@@ -1,4 +1,4 @@
-import { ChevronDown, LoaderCircle, LogIn, Pencil, PlugZap, RefreshCw, Unplug, X } from "lucide-react";
+import { ChevronDown, LoaderCircle, LogIn, Pencil, PlugZap, RefreshCw, Trash2, Unplug, X } from "lucide-react";
 import type { AppInfo, ConnectionSnapshot, ServerProfile } from "../../contracts";
 import { CancelButton } from "../primitives/CancelButton";
 import { endpointLabel, isUnsupported, protocolValue } from "../../lib/profile";
@@ -13,6 +13,7 @@ export type ServerHeaderProps = {
   oauthLoggingIn: boolean;
   protocolVersions: AppInfo["protocolVersions"];
   onEdit: () => void;
+  onRemove: () => void;
   onProtocolChange: (value: string) => void;
   onOAuthLogin: () => void;
   onOAuthDynamicFallback: () => void;
@@ -31,6 +32,7 @@ export function ServerHeader({
   oauthLoggingIn,
   protocolVersions,
   onEdit,
+  onRemove,
   onProtocolChange,
   onOAuthLogin,
   onOAuthDynamicFallback,
@@ -57,10 +59,20 @@ export function ServerHeader({
           type="button"
           aria-label="Edit MCP server"
           title={connection ? "Disconnect before editing" : "Edit MCP server"}
-          disabled={Boolean(connection)}
+          disabled={Boolean(connection) || connecting}
           onClick={onEdit}
         >
           <Pencil size={15} />
+        </button>
+        <button
+          className="icon-button"
+          type="button"
+          aria-label="Remove MCP server"
+          title={connection ? "Disconnect before removing" : "Remove MCP server"}
+          disabled={Boolean(connection) || connecting}
+          onClick={onRemove}
+        >
+          <Trash2 size={15} />
         </button>
         <label className="protocol-select">
           <span>Protocol</span>

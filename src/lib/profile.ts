@@ -244,6 +244,8 @@ type ServerUpdate = {
 export type ConfigUpdate = {
   path: string;
   servers: ServerUpdate[];
+  /** Entries to delete before the servers are written. */
+  removed: { name: string; scope: string | null }[];
   inputs: ConfigInputDefinition[];
   replaceExisting: boolean;
 };
@@ -303,15 +305,20 @@ export function hasUnsavedChanges(profile: ServerProfile, saved: SavedServer | u
 
 /**
  * Updates that write changed profiles back to the files they came from. New
- * profiles go to `newServerPath`. Unchanged servers are never written.
+ * profiles go to `newServerPath`. Unchanged servers are never written, and
+ * `removed` ones are deleted.
  */
 export function planSave(
   profiles: ServerProfile[],
   savedServers: Record<string, SavedServer>,
   inputs: Record<string, ConfigInputDefinition[]>,
   newServerPath: string,
+  removed: SavedServer[],
 ): ConfigUpdate[] {
   const updates = new Map<string, ConfigUpdate>();
+  for (const { path, name, scope } of removed) {
+    updateFor(updates, path, false).removed.push({ name, scope });
+  }
   for (const profile of profiles) {
     const saved = savedServers[profile.name];
     if (!hasUnsavedChanges(profile, saved)) continue;
@@ -326,13 +333,24 @@ export function planSaveAs(
   savedServers: Record<string, SavedServer>,
   inputs: Record<string, ConfigInputDefinition[]>,
   path: string,
+  removed: SavedServer[],
 ): ConfigUpdate {
   const updates = new Map<string, ConfigUpdate>();
+  const update = updateFor(updates, path, true);
+  for (const { name, scope } of removed.filter((entry) => entry.path === path)) {
+    update.removed.push({ name, scope });
+  }
   for (const profile of profiles) {
     const saved = savedServers[profile.name];
     addToUpdate(updates, path, profile, saved?.path === path ? saved : undefined, inputs, true);
   }
-  return updates.get(path) ?? { path, servers: [], inputs: [], replaceExisting: true };
+  return update;
+}
+
+function updateFor(updates: Map<string, ConfigUpdate>, path: string, replaceExisting: boolean) {
+  const update = updates.get(path) ?? { path, servers: [], removed: [], inputs: [], replaceExisting };
+  updates.set(path, update);
+  return update;
 }
 
 function addToUpdate(
@@ -343,8 +361,7 @@ function addToUpdate(
   inputs: Record<string, ConfigInputDefinition[]>,
   replaceExisting: boolean,
 ) {
-  const update = updates.get(path) ?? { path, servers: [], inputs: [], replaceExisting };
-  updates.set(path, update);
+  const update = updateFor(updates, path, replaceExisting);
   update.servers.push({
     name: profile.name,
     previousName: saved?.name ?? null,
