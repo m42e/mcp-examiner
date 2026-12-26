@@ -8,11 +8,14 @@ import { ResultViewer } from "../primitives/ResultViewer";
 
 export function ResourcesPanel({
   serverName,
+  failed,
   resources,
   templates,
   onActivity,
 }: {
   serverName: string;
+  /** The server advertised them, but listing them failed. */
+  failed: boolean;
   resources: ResourceSummary[];
   templates: ResourceTemplateSummary[];
   onActivity: () => Promise<void>;
@@ -64,7 +67,7 @@ export function ResourcesPanel({
     return (
       <div className="disconnected-panel">
         <FolderOpen size={28} />
-        <h2>No resources advertised</h2>
+        <h2>{failed ? "Resources could not be loaded" : "No resources advertised"}</h2>
       </div>
     );
   }

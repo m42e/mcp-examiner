@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Network, RefreshCw } from "lucide-react";
+import { AlertTriangle, Network, RefreshCw } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import type { HttpObservation } from "../../contracts";
 
@@ -11,14 +11,18 @@ export function NetworkPanel({
   connected: boolean;
 }) {
   const [observations, setObservations] = useState<HttpObservation[]>([]);
+  const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   async function refresh() {
     setLoading(true);
+    setError(null);
     try {
       setObservations(await invoke<HttpObservation[]>("http_observations", {
         request: { serverName },
       }));
+    } catch (refreshError) {
+      setError(String(refreshError));
     } finally {
       setLoading(false);
     }
@@ -39,6 +43,7 @@ export function NetworkPanel({
           <RefreshCw className={loading ? "spin" : ""} size={15} /> Refresh
         </button>
       </div>
+      {error && <p className="automation-error"><AlertTriangle size={14} /> {error}</p>}
       {observations.length > 0 ? (
         <div className="protocol-events">
           {observations.map((event) => (

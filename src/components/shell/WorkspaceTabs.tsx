@@ -4,10 +4,12 @@ import { tabs } from "../../lib/tabs";
 export type WorkspaceTabsProps = {
   activeTab: TabId;
   tabCounts: Partial<Record<TabId, number>>;
+  /** Tabs with a problem that should be looked at. */
+  tabProblems: Partial<Record<TabId, boolean>>;
   onSelect: (tab: TabId) => void;
 };
 
-export function WorkspaceTabs({ activeTab, tabCounts, onSelect }: WorkspaceTabsProps) {
+export function WorkspaceTabs({ activeTab, tabCounts, tabProblems, onSelect }: WorkspaceTabsProps) {
   return (
     <nav className="workspace-tabs" aria-label="Server inspector">
       {tabs.map(({ id, label, icon: Icon }) => (
@@ -19,7 +21,9 @@ export function WorkspaceTabs({ activeTab, tabCounts, onSelect }: WorkspaceTabsP
         >
           <Icon size={15} />
           {label}
-          {tabCounts[id] !== undefined && (
+          {tabProblems[id] ? (
+            <span className="tab-count tab-problem" role="img" aria-label="problem">!</span>
+          ) : tabCounts[id] !== undefined && (
             <span
               className="tab-count"
               aria-label={`${tabCounts[id]} ${id === "protocol" ? "messages" : id}`}

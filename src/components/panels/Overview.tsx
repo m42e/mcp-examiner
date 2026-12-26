@@ -8,8 +8,10 @@ import type {
   ProtocolEvent,
   ServerProfile,
 } from "../../contracts";
+import { discoveryErrorTitle } from "../../lib/discovery";
 import { endpointLabel, transportLabel } from "../../lib/profile";
 import { isTauriRuntime } from "../../lib/tauri";
+import { ProblemBanner } from "../primitives/ProblemBanner";
 
 const CLIENT_METADATA_DOCUMENT_MIN_VERSION = "2025-11-25";
 
@@ -179,6 +181,10 @@ export function Overview({
 
   return (
     <div className="overview-grid">
+      {connectionError && <ProblemBanner title="Could not connect" message={connectionError} />}
+      {Object.entries(connection?.discoveryErrors ?? {}).map(([primitive, message]) => (
+        <ProblemBanner key={primitive} title={discoveryErrorTitle(primitive)} message={message} />
+      ))}
       <div className="overview-panel">
         <div className="summary-groups">
           <div className="summary-group server-summary">

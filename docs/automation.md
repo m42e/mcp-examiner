@@ -79,13 +79,13 @@ The CLI exits with:
 | --- | --- |
 | `0` | All calls and assertions passed. |
 | `1` | The run completed but at least one assertion failed. |
-| `2` | The run could not complete because of a connection or execution error. |
+| `2` | The run could not complete because of a connection or execution error, or it could not start because of an unreadable file, an invalid document, or wrong arguments. |
 
-Invalid documents and CLI usage errors also return nonzero.
+Reasons for errors and failed assertions are printed to standard error, along with servers in the configuration that could not be loaded and primitives that could not be listed.
 
 ## Reports
 
-Every run writes two adjacent files with the same basename:
+Every run writes two adjacent files with the same basename, including runs that could not connect. `--report` accepts the path of either file:
 
 - `.html`: a self-contained, styled report with restrictive CSP, sticky navigation, redacted server configuration, negotiated server snapshot, original call definitions, responses, assertions, and protocol/transport evidence.
 - `.yaml`: the complete redacted machine-readable run model with the same configuration, snapshot, call arguments and expectations, results, and evidence.

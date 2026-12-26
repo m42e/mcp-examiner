@@ -27,7 +27,7 @@ pub use protocol::{
     ToolSummary,
 };
 pub use redaction::{REDACTED, Redactor, is_sensitive_name};
-pub use report::{render_html_report, render_yaml_report};
+pub use report::{render_html_report, render_yaml_report, run_problems};
 pub use resolution::{ResolutionContext, ResolutionError, resolve_profile};
 pub use runner::{
     CallRunResult, PendingCall, RunProgress, RunStatus, RunSummary, TestRunResult, run_test_set,

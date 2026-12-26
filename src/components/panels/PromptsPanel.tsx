@@ -10,10 +10,13 @@ import { SchemaForm } from "../primitives/SchemaForm";
 
 export function PromptsPanel({
   serverName,
+  failed,
   prompts,
   onActivity,
 }: {
   serverName: string;
+  /** The server advertised them, but listing them failed. */
+  failed: boolean;
   prompts: PromptSummary[];
   onActivity: () => Promise<void>;
 }) {
@@ -73,7 +76,7 @@ export function PromptsPanel({
     return (
       <div className="disconnected-panel">
         <FileCode2 size={28} />
-        <h2>No prompts advertised</h2>
+        <h2>{failed ? "Prompts could not be loaded" : "No prompts advertised"}</h2>
       </div>
     );
   }

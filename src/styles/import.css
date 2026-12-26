@@ -138,6 +138,12 @@
   font-size: 10px;
 }
 
+.import-message-error {
+  color: #8e3d2b;
+  background: #fff0eb;
+  border-top-color: #edc8bd;
+}
+
 .import-error {
   margin: 0 20px 16px;
   color: #8e3d2b;

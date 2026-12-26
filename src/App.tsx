@@ -34,6 +34,8 @@ import {
   type TestRunState,
   type TestRunStateUpdate,
 } from "./lib/run";
+import { discoveryErrorsForTab, discoveryErrorTitle } from "./lib/discovery";
+import { importNotice, type Notice } from "./lib/notice";
 import { isCancelled } from "./lib/requests";
 import { isTauriRuntime } from "./lib/tauri";
 import type { TabId } from "./lib/tabs";
@@ -55,7 +57,8 @@ import {
 import { ServerRail } from "./components/shell/ServerRail";
 import { ServerHeader } from "./components/shell/ServerHeader";
 import { WorkspaceTabs } from "./components/shell/WorkspaceTabs";
-import { ConnectionToast } from "./components/shell/ConnectionToast";
+import { NoticeToast } from "./components/shell/NoticeToast";
+import { ProblemBanner } from "./components/primitives/ProblemBanner";
 import { ServerDialog } from "./components/dialogs/ServerDialog";
 import { SecretsDialog } from "./components/dialogs/SecretsDialog";
 import { ResolutionDialog } from "./components/dialogs/ResolutionDialog";
@@ -101,6 +104,12 @@ function isOAuthLoginCancelled(error: unknown) {
 function profileHasClientMetadataUrl(profile: ServerProfile) {
   if (profile.transport.type === "stdio" || profile.transport.type === "websocket") return false;
   return Boolean(profile.transport.oauth?.clientMetadataUrl?.trim());
+}
+
+function omit<T>(values: Record<string, T>, key: string) {
+  const next = { ...values };
+  delete next[key];
+  return next;
 }
 
 function readFontScale(): FontScale {
@@ -168,8 +177,8 @@ function App() {
   const [oauthRequiredNames, setOauthRequiredNames] = useState<Record<string, boolean>>({});
   const [oauthDcrFallbackInputs, setOauthDcrFallbackInputs] = useState<Record<string, Record<string, string>>>({});
   const [oauthLoginName, setOauthLoginName] = useState<string | null>(null);
-  const [connectionError, setConnectionError] = useState<string | null>(null);
-  const [connectionToastVisible, setConnectionToastVisible] = useState(false);
+  const [connectionErrors, setConnectionErrors] = useState<Record<string, string>>({});
+  const [notice, setNotice] = useState<Notice | null>(null);
   const [protocolCounts, setProtocolCounts] = useState<Record<string, number>>({});
   const [testCounts, setTestCounts] = useState<Record<string, number>>({});
   const [testDocuments, setTestDocuments] = useState<Record<string, TestDocument>>({});
@@ -188,9 +197,19 @@ function App() {
   const [secretError, setSecretError] = useState<string | null>(null);
   const [showSecrets, setShowSecrets] = useState(false);
 
-  function reportConnectionError(error: unknown) {
-    setConnectionError(String(error));
-    setConnectionToastVisible(true);
+  function reportConnectionError(serverName: string, error: unknown) {
+    const message = String(error);
+    setConnectionErrors((current) => ({ ...current, [serverName]: message }));
+    setNotice({ level: "error", title: `Could not connect to ${serverName}`, message, serverName });
+  }
+
+  function clearConnectionError(serverName: string) {
+    setConnectionErrors((current) => omit(current, serverName));
+    setNotice((current) => (current?.serverName === serverName ? null : current));
+  }
+
+  function reportError(title: string, error: unknown) {
+    setNotice({ level: "error", title, message: String(error) });
   }
 
   useEffect(() => {
@@ -234,9 +253,16 @@ function App() {
         prompts: selectedConnection?.prompts.length ?? 0,
         tests: testCounts[selectedProfile.name] ?? 0,
         protocol: protocolCounts[selectedProfile.name] ?? 0,
-        ...(connectionError ? { console: 1 } : {}),
       }
     : {};
+  const selectedError = selectedName ? connectionErrors[selectedName] ?? null : null;
+  const discoveryErrors = discoveryErrorsForTab(selectedConnection, activeTab);
+  const tabProblems: Partial<Record<TabId, boolean>> = {
+    console: selectedError !== null,
+    tools: discoveryErrorsForTab(selectedConnection, "tools").length > 0,
+    resources: discoveryErrorsForTab(selectedConnection, "resources").length > 0,
+    prompts: discoveryErrorsForTab(selectedConnection, "prompts").length > 0,
+  };
 
   const configDirty = profiles.some((profile) =>
     hasUnsavedChanges(profile, savedServers[profile.name]),
@@ -355,6 +381,11 @@ function App() {
       for (const profile of result.profiles) delete next[profile.name];
       return next;
     });
+    setConnectionErrors((current) => {
+      const next = { ...current };
+      for (const profile of result.profiles) delete next[profile.name];
+      return next;
+    });
     setProfileInputs((current) => {
       const next = { ...current };
       for (const profile of result.profiles) {
@@ -402,7 +433,7 @@ function App() {
 
   async function loadWorkspaceConfig(path: string) {
     if (!isTauriRuntime()) {
-      reportConnectionError("Config loading requires the MCP Examiner desktop runtime.");
+      reportError("Could not open the configuration", "This requires the MCP Examiner desktop runtime.");
       return;
     }
     try {
@@ -418,8 +449,9 @@ function App() {
       setWorkspacePath(path);
       rememberRecentConfig(path);
       installImport(result, path);
+      setNotice(importNotice(path, result.diagnostics));
     } catch (error) {
-      reportConnectionError(error);
+      reportError(`Could not open ${path}`, error);
     }
   }
 
@@ -466,7 +498,7 @@ function App() {
       if (path) setWorkspacePath(path);
       return true;
     } catch (error) {
-      reportConnectionError(error);
+      reportError("Could not save the configuration", error);
       return false;
     }
   }
@@ -508,6 +540,7 @@ function App() {
       delete next[profile.name];
       return next;
     });
+    if (originalName) clearConnectionError(originalName);
     if (originalName && originalName !== profile.name) {
       setSavedServers((current) => {
         const next = { ...current };
@@ -586,7 +619,7 @@ function App() {
         );
       } catch (error) {
         setSecretError(String(error));
-        reportConnectionError(error);
+        reportError("Could not read the stored secrets", error);
         return;
       }
     }
@@ -667,7 +700,7 @@ function App() {
       delete next[profile.name];
       return next;
     });
-    setConnectionError(null);
+    clearConnectionError(profile.name);
     try {
       let snapshot: ConnectionSnapshot;
       try {
@@ -714,13 +747,10 @@ function App() {
         setActiveTab(snapshot.tools.length > 0 ? "tools" : "overview");
       }
     } catch (error) {
-      if (!isCancelled(error)) reportConnectionError(error);
+      if (!isCancelled(error)) reportConnectionError(profile.name, error);
+      await refreshProtocolCount(profile.name);
     } finally {
-      setConnectingNames((current) => {
-        const next = { ...current };
-        delete next[profile.name];
-        return next;
-      });
+      setConnectingNames((current) => omit(current, profile.name));
     }
   }
 
@@ -764,27 +794,24 @@ function App() {
         request: { serverName: selectedProfile.name },
       });
     } catch (error) {
-      reportConnectionError(error);
+      reportError("Could not cancel the login", error);
     }
   }
 
   async function disconnectSelected() {
     if (!selectedProfile || !selectedConnection) return;
-    setConnectionError(null);
+    clearConnectionError(selectedProfile.name);
     try {
       await invoke("disconnect_server", {
         request: { serverName: selectedProfile.name },
       });
-      setConnections((current) => {
-        const next = { ...current };
-        delete next[selectedProfile.name];
-        return next;
-      });
-      await refreshProtocolCount(selectedProfile.name);
-      setActiveTab("overview");
     } catch (error) {
-      reportConnectionError(error);
+      reportError(`Could not disconnect ${selectedProfile.name} cleanly`, error);
     }
+    // The session is gone even if the server did not stop cleanly.
+    setConnections((current) => omit(current, selectedProfile.name));
+    await refreshProtocolCount(selectedProfile.name);
+    setActiveTab("overview");
   }
 
   async function refreshProtocolCount(serverName: string) {
@@ -862,25 +889,31 @@ function App() {
             <WorkspaceTabs
               activeTab={activeTab}
               tabCounts={tabCounts}
+              tabProblems={tabProblems}
               onSelect={setActiveTab}
             />
 
             <section className="workspace-content">
+              {discoveryErrors.map(({ primitive, message }) => (
+                <ProblemBanner key={primitive} title={discoveryErrorTitle(primitive)} message={message} />
+              ))}
               {activeTab === "overview" ? (
                 <Overview
                   profile={selectedProfile}
                   connection={selectedConnection}
-                  connectionError={connectionError}
+                  connectionError={selectedError}
                 />
               ) : activeTab === "tools" && selectedConnection ? (
                 <ToolsPanel
                   serverName={selectedProfile.name}
+                  failed={discoveryErrors.length > 0}
                   tools={selectedConnection.tools}
                   onActivity={() => refreshProtocolCount(selectedProfile.name)}
                 />
               ) : activeTab === "resources" && selectedConnection ? (
                 <ResourcesPanel
                   serverName={selectedProfile.name}
+                  failed={discoveryErrors.length > 0}
                   resources={selectedConnection.resources}
                   templates={selectedConnection.resourceTemplates}
                   onActivity={() => refreshProtocolCount(selectedProfile.name)}
@@ -888,6 +921,7 @@ function App() {
               ) : activeTab === "prompts" && selectedConnection ? (
                 <PromptsPanel
                   serverName={selectedProfile.name}
+                  failed={discoveryErrors.length > 0}
                   prompts={selectedConnection.prompts}
                   onActivity={() => refreshProtocolCount(selectedProfile.name)}
                 />
@@ -934,8 +968,8 @@ function App() {
                 <ConsolePanel
                   serverName={selectedProfile.name}
                   connected={Boolean(selectedConnection)}
-                  connectionError={connectionError}
-                  onClearError={() => setConnectionError(null)}
+                  connectionError={selectedError}
+                  onClearError={() => clearConnectionError(selectedProfile.name)}
                 />
               ) : (
                 <DisconnectedPanel tab={activeTab} />
@@ -1007,10 +1041,15 @@ function App() {
           onClose={() => setResolutionRequest(null)}
         />
       )}
-      {connectionError && connectionToastVisible && (
-        <ConnectionToast
-          error={connectionError}
-          onDismiss={() => setConnectionToastVisible(false)}
+      {notice && (
+        <NoticeToast
+          notice={notice}
+          onShowDetails={(serverName) => {
+            setSelectedName(serverName);
+            setActiveTab("console");
+            setNotice(null);
+          }}
+          onDismiss={() => setNotice(null)}
         />
       )}
     </>

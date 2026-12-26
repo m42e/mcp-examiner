@@ -11,7 +11,7 @@ use std::{
 use mcp_examiner_core::{
     ConfigSourceKind, FORMAT_VERSION, ProfileSource, ProtocolSelection, ResolutionContext,
     RunStatus, ServerProfile, SessionManager, TransportConfig, parse_test_set,
-    protocol::ProtocolError, run_test_set,
+    protocol::ProtocolError, render_html_report, run_test_set,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -237,4 +237,29 @@ async fn cancelling_a_test_run_skips_the_remaining_calls() {
     assert_eq!(result.calls[1].error.as_deref(), Some("cancelled"));
     assert!(result.calls[2].error.as_ref().unwrap().contains("not run"));
     assert!(result.shutdown_error.is_none());
+}
+
+#[tokio::test]
+async fn failed_connections_are_part_of_the_result() {
+    let test_set =
+        parse_test_set("name: run\ncalls:\n  - { type: callTool, name: echo }\n").unwrap();
+    let (mut profile, _server) = http("refused", Some(2000)).await;
+    let TransportConfig::Http { url, .. } = &mut profile.transport else {
+        unreachable!()
+    };
+    *url = "http://127.0.0.1:1/mcp".to_owned();
+    let manager = SessionManager::default();
+    let result = promptly(run_test_set(
+        &manager,
+        &profile,
+        &ResolutionContext::from_process(),
+        &test_set,
+    ))
+    .await;
+    assert!(result.connection_error.is_some());
+    assert_eq!(result.calls.len(), result.summary.errors);
+    assert_eq!(result.protocol_events[0].method, "session/connect");
+    assert!(result.protocol_events[0].payload["error"].is_string());
+    assert!(result.http_observations[0].error.is_some());
+    assert!(render_html_report(&result).contains("Could not connect"));
 }

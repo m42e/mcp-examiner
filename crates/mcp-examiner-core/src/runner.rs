@@ -196,6 +196,21 @@ where
             });
             result.connection_error = Some(error);
             result.summary.errors = test_set.calls.len();
+            result.calls = test_set
+                .calls
+                .iter()
+                .enumerate()
+                .map(|(offset, call)| {
+                    skipped_call(
+                        offset + 1,
+                        call,
+                        &mut redactor,
+                        "not run because the connection failed",
+                    )
+                })
+                .collect();
+            result.protocol_events = sessions.events(&profile.name).await;
+            result.http_observations = sessions.http_observations(&profile.name).await;
             result.duration_ms = elapsed_ms(started);
             return result;
         }
@@ -207,10 +222,7 @@ where
             operation: call.operation().to_owned(),
             target: call.target().to_owned(),
         });
-        let definition_value = serde_json::to_value(call).unwrap_or(Value::Null);
-        redactor.register_sensitive_json(&definition_value);
-        let definition = serde_json::from_value(redactor.redact_json(&definition_value))
-            .unwrap_or_else(|_| call.clone());
+        let definition = redacted_definition(call, &mut redactor);
         let call_started = Instant::now();
         let response = if operation.is_cancelled() {
             Err("not run because the test run was cancelled".to_owned())
@@ -278,6 +290,31 @@ where
     };
     result.duration_ms = elapsed_ms(started);
     result
+}
+
+fn redacted_definition(call: &TestCall, redactor: &mut Redactor) -> TestCall {
+    let definition = serde_json::to_value(call).unwrap_or(Value::Null);
+    redactor.register_sensitive_json(&definition);
+    serde_json::from_value(redactor.redact_json(&definition)).unwrap_or_else(|_| call.clone())
+}
+
+fn skipped_call(
+    index: usize,
+    call: &TestCall,
+    redactor: &mut Redactor,
+    reason: &str,
+) -> CallRunResult {
+    CallRunResult {
+        index,
+        operation: call.operation().to_owned(),
+        target: call.target().to_owned(),
+        definition: redacted_definition(call, redactor),
+        status: RunStatus::Error,
+        duration_ms: 0,
+        response: None,
+        assertions: Vec::new(),
+        error: Some(reason.to_owned()),
+    }
 }
 
 async fn execute_call(

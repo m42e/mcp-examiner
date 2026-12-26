@@ -1,5 +1,6 @@
 import { AlertTriangle, ArrowRight, FileUp, Info, Save, Server, X } from "lucide-react";
 import type { ConfigSourceKind, ImportResult } from "../../contracts";
+import { diagnosticText } from "../../lib/notice";
 import { transportLabel } from "../../lib/profile";
 import { isTauriRuntime } from "../../lib/tauri";
 
@@ -115,9 +116,9 @@ export function ImportDialog({
               ))}
             </div>
             {result.diagnostics.map((diagnostic, index) => (
-              <div className="import-message" key={`${diagnostic.message}-${index}`}>
-                <Info size={15} />
-                <span>{diagnostic.message}</span>
+              <div className={`import-message import-message-${diagnostic.level}`} key={index}>
+                {diagnostic.level === "info" ? <Info size={15} /> : <AlertTriangle size={15} />}
+                <span>{diagnosticText(diagnostic)}</span>
               </div>
             ))}
           </div>

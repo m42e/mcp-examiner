@@ -4,8 +4,10 @@ import { useEffect, useState } from "react";
 import { AlertTriangle, Check, ClipboardCheck, Download, FileUp, LoaderCircle, Play, Save, WandSparkles, X } from "lucide-react";
 import type { AutomatedRunResponse, ConnectionSnapshot, RunProgress, SaveReportResponse, ServerProfile } from "../../contracts";
 import type { TestDocument, TestRunState, TestRunStateUpdate } from "../../lib/run";
+import { discoveryErrorTitle } from "../../lib/discovery";
 import { generateTestDocument, generationItems } from "../../lib/testgen";
 import { CancelButton } from "../primitives/CancelButton";
+import { ProblemBanner } from "../primitives/ProblemBanner";
 import { GenerationDialog } from "../dialogs/GenerationDialog";
 
 const testSetPlaceholder = `name: Server smoke test
@@ -196,7 +198,9 @@ export function AutomationPanel({
         reportPath: `${response.result.name.replace(/[^a-z0-9]+/gi, "-").toLowerCase() || "mcp-examiner"}.html`,
       }));
       onCountChange(response.result.summary.total);
-      setValidation(`Valid test set / ${response.result.summary.total} calls`);
+      setValidation(response.result.connectionError
+        ? null
+        : `Valid test set / ${response.result.summary.total} calls`);
       onRunComplete();
     } catch (runError) {
       setError(String(runError));
@@ -303,6 +307,15 @@ export function AutomationPanel({
               <span>{run.result.summary.errors} errors</span>
               <span>{run.result.durationMs} ms</span>
             </div>
+            {run.result.connectionError && (
+              <ProblemBanner title="Could not connect" message={run.result.connectionError} />
+            )}
+            {Object.entries(run.result.serverSnapshot?.discoveryErrors ?? {}).map(([primitive, message]) => (
+              <ProblemBanner key={primitive} title={discoveryErrorTitle(primitive)} message={message} />
+            ))}
+            {run.result.shutdownError && (
+              <ProblemBanner title="Could not disconnect cleanly" message={run.result.shutdownError} />
+            )}
             {savedReports && (
               <div className="saved-reports" role="status">
                 <Check size={15} />
@@ -312,7 +325,7 @@ export function AutomationPanel({
             )}
             <div className="run-calls">
               {run.result.calls.map((call) => (
-                <details key={call.index} open={call.status !== "passed"}>
+                <details key={call.index} open={call.status !== "passed" && !run.result.connectionError}>
                   <summary>
                     <span>#{call.index}</span>
                     <strong>{call.operation}</strong>
@@ -326,7 +339,7 @@ export function AutomationPanel({
                       <strong>{assertion.kind}</strong> {assertion.message}
                     </p>
                   ))}
-                  <pre>{JSON.stringify(call.response, null, 2)}</pre>
+                  {call.response !== null && <pre>{JSON.stringify(call.response, null, 2)}</pre>}
                 </details>
               ))}
             </div>
@@ -343,7 +356,7 @@ export function AutomationPanel({
             <div className="run-progress" aria-label="Run progress">
               <span style={{ width: `${liveRun.total === 0 ? 100 : liveRun.calls.filter((call) => call.result).length / liveRun.total * 100}%` }} />
             </div>
-            {liveRun.connectionError && <p className="automation-error"><AlertTriangle size={14} /> {liveRun.connectionError}</p>}
+            {liveRun.connectionError && <ProblemBanner title="Could not connect" message={liveRun.connectionError} />}
             <div className="run-calls">
               {liveRun.calls.map((call) => (
                 <details key={call.index} open={call.status === "running" || Boolean(call.result && call.result.status !== "passed")}>
@@ -363,7 +376,7 @@ export function AutomationPanel({
                       <strong>{assertion.kind}</strong> {assertion.message}
                     </p>
                   ))}
-                  {call.result && <pre>{JSON.stringify(call.result.response, null, 2)}</pre>}
+                  {call.result && call.result.response !== null && <pre>{JSON.stringify(call.result.response, null, 2)}</pre>}
                 </details>
               ))}
             </div>

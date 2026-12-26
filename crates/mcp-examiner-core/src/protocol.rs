@@ -214,21 +214,29 @@ impl SharedEventLog {
         method: &str,
         result: Result<Value, ProtocolError>,
     ) -> Result<Value, ProtocolError> {
-        let (direction, payload) = match &result {
-            Ok(result) => (
-                ProtocolEventDirection::ServerToClient,
-                self.lock().redactor.redact_json(result),
-            ),
-            Err(error) => (
-                match error {
-                    ProtocolError::Server { .. } => ProtocolEventDirection::ServerToClient,
-                    _ => ProtocolEventDirection::Internal,
-                },
-                serde_json::json!({"error": error.to_string()}),
-            ),
+        match result {
+            Ok(result) => {
+                let result = self.lock().redactor.redact_json(&result);
+                self.record(ProtocolEventDirection::ServerToClient, method, &result);
+                Ok(result)
+            }
+            Err(error) => {
+                self.record_error(method, &error);
+                Err(error)
+            }
+        }
+    }
+
+    fn record_error(&self, method: &str, error: &ProtocolError) {
+        let direction = match error {
+            ProtocolError::Server { .. } => ProtocolEventDirection::ServerToClient,
+            _ => ProtocolEventDirection::Internal,
         };
-        self.record(direction, method, &payload);
-        result.map(|_| payload)
+        self.record(
+            direction,
+            method,
+            &serde_json::json!({"error": error.to_string()}),
+        );
     }
 }
 
@@ -303,10 +311,20 @@ impl SessionManager {
         oauth_store: Option<Arc<dyn OAuthCredentialStore>>,
     ) -> Result<ConnectionSnapshot, ProtocolError> {
         let operation = self.operations.begin(&profile.name);
-        tokio::select! {
+        let result = tokio::select! {
             result = self.open_session(profile, context, oauth_store) => result,
             () = operation.cancelled() => Err(ProtocolError::Cancelled),
+        };
+        if let Err(error) = &result {
+            let log = SharedEventLog::new(Redactor::for_connection(profile, context));
+            log.record_error("session/connect", error);
+            self.state
+                .lock()
+                .await
+                .logs
+                .insert(profile.name.clone(), log);
         }
+        result
     }
 
     /// Marks work on a server as running until the returned value is dropped,

@@ -1058,7 +1058,7 @@ test("imports, connects, and exercises manual server primitives", async ({ page 
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   const connectionToast = page.getByRole("alert");
   await expect(connectionToast).toContainText("automatic discovery failed");
-  await connectionToast.getByRole("button", { name: "Dismiss connection error" }).click();
+  await connectionToast.getByRole("button", { name: "Dismiss message" }).click();
   await expect(connectionToast).toHaveCount(0);
   await page.getByRole("button", { name: "Console" }).click();
   await expect(page.getByRole("alert")).toContainText("MCP connection failed: automatic discovery failed");

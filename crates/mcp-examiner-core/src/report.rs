@@ -57,15 +57,16 @@ pub fn render_html_report(result: &TestRunResult) -> String {
             escape_html(&response)
         );
     }
-    let connection_error = result
-        .connection_error
-        .as_deref()
-        .map_or_else(String::new, |error| {
+    let problems = run_problems(result)
+        .into_iter()
+        .map(|(problem, message)| {
             format!(
-                "<section class=\"banner error\">{}</section>",
-                escape_html(error)
+                "<section class=\"banner error\"><strong>{}</strong><br>{}</section>",
+                escape_html(&problem),
+                escape_html(&message)
             )
-        });
+        })
+        .collect::<String>();
     let events = result
         .protocol_events
         .iter()
@@ -87,6 +88,7 @@ pub fn render_html_report(result: &TestRunResult) -> String {
             let body = serde_json::json!({
                 "request": event.request_body,
                 "response": event.response_body,
+                "error": event.error,
             });
             format!(
                 "<tr><td>{}</td><td>{} ms</td><td>{}</td><td>{}</td><td>{}</td><td><code>{}</code></td></tr>",
@@ -120,8 +122,30 @@ pub fn render_html_report(result: &TestRunResult) -> String {
     let duration = result.duration_ms;
 
     format!(
-        r##"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>{title} - MCP Examiner</title><style>{STYLE}{NAV_STYLE}</style></head><body><aside class="report-nav"><a class="nav-brand" href="#top"><strong>MCP Examiner</strong><span>Test report</span></a><nav><a href="#summary">Summary</a><a href="#configuration">Configuration</a><a href="#server">Server information</a><a href="#calls">Calls and expectations</a><a href="#protocol">Protocol timeline</a><a href="#http">HTTP transport</a><div class="nav-call-list">{call_links}</div></nav></aside><div class="report-page"><header id="top"><div><p>MCP Examiner report</p><h1>{title}</h1><span>{server_name}</span></div><b class="run-status {status}">{status}</b></header><main>{connection_error}<section id="summary" class="summary"><div><span>Total</span><strong>{total}</strong></div><div><span>Passed</span><strong>{passed}</strong></div><div><span>Failed</span><strong>{failed}</strong></div><div><span>Errors</span><strong>{errors}</strong></div><div><span>Duration</span><strong>{duration} ms</strong></div><div><span>Protocol</span><strong>{protocol}</strong></div></section><section class="context"><article id="configuration"><h2>Complete normalized server configuration</h2><pre>{profile}</pre></article><article id="server"><h2>Negotiated server information, capabilities and primitives</h2><pre>{server_snapshot}</pre></article></section><section id="calls" class="calls"><h2>Calls, expectations and responses</h2>{calls}</section><section id="protocol" class="timeline"><h2>Protocol timeline</h2><table><thead><tr><th>#</th><th>Time</th><th>Direction</th><th>Method</th><th>Payload</th></tr></thead><tbody>{events}</tbody></table></section><section id="http" class="timeline"><h2>HTTP transport</h2><table><thead><tr><th>#</th><th>Time</th><th>Method</th><th>URL</th><th>Response</th><th>Body</th></tr></thead><tbody>{http_events}</tbody></table></section></main></div><script type="application/json" id="mcp-examiner-run">{data}</script></body></html>"##,
+        r##"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>{title} - MCP Examiner</title><style>{STYLE}{NAV_STYLE}</style></head><body><aside class="report-nav"><a class="nav-brand" href="#top"><strong>MCP Examiner</strong><span>Test report</span></a><nav><a href="#summary">Summary</a><a href="#configuration">Configuration</a><a href="#server">Server information</a><a href="#calls">Calls and expectations</a><a href="#protocol">Protocol timeline</a><a href="#http">HTTP transport</a><div class="nav-call-list">{call_links}</div></nav></aside><div class="report-page"><header id="top"><div><p>MCP Examiner report</p><h1>{title}</h1><span>{server_name}</span></div><b class="run-status {status}">{status}</b></header><main>{problems}<section id="summary" class="summary"><div><span>Total</span><strong>{total}</strong></div><div><span>Passed</span><strong>{passed}</strong></div><div><span>Failed</span><strong>{failed}</strong></div><div><span>Errors</span><strong>{errors}</strong></div><div><span>Duration</span><strong>{duration} ms</strong></div><div><span>Protocol</span><strong>{protocol}</strong></div></section><section class="context"><article id="configuration"><h2>Complete normalized server configuration</h2><pre>{profile}</pre></article><article id="server"><h2>Negotiated server information, capabilities and primitives</h2><pre>{server_snapshot}</pre></article></section><section id="calls" class="calls"><h2>Calls, expectations and responses</h2>{calls}</section><section id="protocol" class="timeline"><h2>Protocol timeline</h2><table><thead><tr><th>#</th><th>Time</th><th>Direction</th><th>Method</th><th>Payload</th></tr></thead><tbody>{events}</tbody></table></section><section id="http" class="timeline"><h2>HTTP transport</h2><table><thead><tr><th>#</th><th>Time</th><th>Method</th><th>URL</th><th>Response</th><th>Body</th></tr></thead><tbody>{http_events}</tbody></table></section></main></div><script type="application/json" id="mcp-examiner-run">{data}</script></body></html>"##,
     )
+}
+
+/// Problems of a run that are not tied to one of its calls, as titles and
+/// messages. Discovery problems do not change the status of the run.
+pub fn run_problems(result: &TestRunResult) -> Vec<(String, String)> {
+    let mut problems = Vec::new();
+    if let Some(error) = &result.connection_error {
+        problems.push(("Could not connect".to_owned(), error.clone()));
+    }
+    if let Some(snapshot) = &result.server_snapshot {
+        for (primitive, error) in &snapshot.discovery_errors {
+            let primitive = match primitive.as_str() {
+                "resourceTemplates" => "resource templates",
+                primitive => primitive,
+            };
+            problems.push((format!("Could not list {primitive}"), error.clone()));
+        }
+    }
+    if let Some(error) = &result.shutdown_error {
+        problems.push(("Could not disconnect cleanly".to_owned(), error.clone()));
+    }
+    problems
 }
 
 fn status_label(status: RunStatus) -> &'static str {

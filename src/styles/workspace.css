@@ -203,7 +203,14 @@
   line-height: 1;
 }
 
-.workspace-tabs .tab-active .tab-count {
+.tab-problem,
+.workspace-tabs .tab-active .tab-problem {
+  color: #fff;
+  background: #a64231;
+  border-color: #a64231;
+}
+
+.workspace-tabs .tab-active .tab-count:not(.tab-problem) {
   color: #8d3f2f;
   background: #fbe7e1;
   border-color: #efc7bc;

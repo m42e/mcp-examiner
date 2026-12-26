@@ -28,7 +28,7 @@ export function ConsolePanel({
         <div className="console-error" role="alert">
           <div className="console-error-heading">
             <AlertTriangle size={15} />
-            <strong>Connection error</strong>
+            <strong>Could not connect</strong>
             <span>{serverName}</span>
           </div>
           <pre>{connectionError}</pre>

@@ -13,10 +13,13 @@ type ToolSort = "default" | "name-asc" | "name-desc";
 
 export function ToolsPanel({
   serverName,
+  failed,
   tools,
   onActivity,
 }: {
   serverName: string;
+  /** The server advertised them, but listing them failed. */
+  failed: boolean;
   tools: ToolSummary[];
   onActivity: () => Promise<void>;
 }) {
@@ -102,7 +105,7 @@ export function ToolsPanel({
     return (
       <div className="disconnected-panel">
         <Wrench size={28} />
-        <h2>No tools advertised</h2>
+        <h2>{failed ? "Tools could not be loaded" : "No tools advertised"}</h2>
       </div>
     );
   }
