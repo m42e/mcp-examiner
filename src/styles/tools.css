@@ -388,6 +388,12 @@
   border-color: rgba(28, 117, 106, 0.16);
 }
 
+.arguments-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .schema-editor > textarea,
 .tool-schema pre,
 .tool-result pre {

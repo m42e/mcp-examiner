@@ -1,14 +1,14 @@
-import { useEffect, useState } from "react";
 import { FileCode2, LoaderCircle, Play } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
-import type { PromptSummary, ErrorReport } from "../../contracts";
+import type { PromptSummary } from "../../contracts";
+import { parseArguments, type ArgumentsDraft } from "../../lib/arguments";
 import { errorReport } from "../../lib/errors";
-import { ErrorMessage } from "../primitives/ErrorMessage";
+import { noOutcome, runningOutcome, useKept } from "../../lib/kept";
 import { promptArgumentValue, promptSchema } from "../../lib/testgen";
+import { ArgumentsEditor } from "../primitives/ArgumentsEditor";
 import { CancelButton } from "../primitives/CancelButton";
-import { ModeToggle } from "../primitives/ModeToggle";
+import { ErrorMessage } from "../primitives/ErrorMessage";
 import { ResultViewer } from "../primitives/ResultViewer";
-import { SchemaForm } from "../primitives/SchemaForm";
 
 export function PromptsPanel({
   serverName,
@@ -22,56 +22,30 @@ export function PromptsPanel({
   prompts: PromptSummary[];
   onActivity: () => Promise<void>;
 }) {
-  const [selectedName, setSelectedName] = useState(prompts[0]?.name ?? "");
-  const [argumentsValue, setArgumentsValue] = useState<Record<string, unknown>>(
-    promptArgumentValue(prompts[0]),
-  );
-  const [argumentsJson, setArgumentsJson] = useState(JSON.stringify(promptArgumentValue(prompts[0]), null, 2));
-  const [rawArguments, setRawArguments] = useState(false);
-  const [result, setResult] = useState<unknown | null>(null);
-  const [error, setError] = useState<ErrorReport | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
-
-  useEffect(() => {
-    setSelectedName(prompts[0]?.name ?? "");
-    setArgumentsValue(promptArgumentValue(prompts[0]));
-    setArgumentsJson(JSON.stringify(promptArgumentValue(prompts[0]), null, 2));
-    setRawArguments(false);
-    setResult(null);
-    setError(null);
-  }, [serverName, prompts]);
-
+  const [selectedName, setSelectedName] = useKept("draft", serverName, ["prompts"], prompts[0]?.name ?? "");
   const selectedPrompt =
     prompts.find((prompt) => prompt.name === selectedName) ?? prompts[0];
+  const promptPath = ["prompt", selectedPrompt?.name ?? "", JSON.stringify(selectedPrompt?.arguments ?? null)];
+  const initialDraft: ArgumentsDraft = { value: promptArgumentValue(selectedPrompt), json: null };
+  const [draft, setDraft] = useKept("draft", serverName, promptPath, initialDraft);
+  const [{ isRunning, result, error }, setOutcome] = useKept("result", serverName, promptPath, noOutcome);
 
   async function getPrompt() {
     if (!selectedPrompt) return;
-    setIsLoading(true);
-    setResult(null);
-    setError(null);
+    setOutcome(runningOutcome);
     try {
-      const parsed = rawArguments ? JSON.parse(argumentsJson) as unknown : argumentsValue;
-      if (
-        parsed === null ||
-        Array.isArray(parsed) ||
-        typeof parsed !== "object"
-      ) {
-        throw new Error("Prompt arguments must be a JSON object.");
-      }
-      const output = await invoke<unknown>("get_prompt", {
+      const result = await invoke<unknown>("get_prompt", {
         request: {
           serverName,
           promptName: selectedPrompt.name,
-          arguments: parsed,
+          arguments: parseArguments(draft),
         },
       });
-      setResult(output);
-      await onActivity();
+      setOutcome({ ...noOutcome, result });
     } catch (promptError) {
-      setError(errorReport(promptError));
-    } finally {
-      setIsLoading(false);
+      setOutcome({ ...noOutcome, error: errorReport(promptError) });
     }
+    await onActivity();
   }
 
   if (!selectedPrompt) {
@@ -96,14 +70,7 @@ export function PromptsPanel({
               key={prompt.name}
               className={prompt.name === selectedPrompt.name ? "tool-active" : ""}
               type="button"
-              onClick={() => {
-                setSelectedName(prompt.name);
-                setArgumentsValue(promptArgumentValue(prompt));
-                setArgumentsJson(JSON.stringify(promptArgumentValue(prompt), null, 2));
-                setRawArguments(false);
-                setResult(null);
-                setError(null);
-              }}
+              onClick={() => setSelectedName(prompt.name)}
             >
               <FileCode2 size={14} />
               <span>
@@ -127,38 +94,30 @@ export function PromptsPanel({
           <p className="tool-description">{selectedPrompt.description}</p>
         )}
 
-        <section className="schema-editor prompt-editor">
-          <div className="field-heading">
-            <span>Arguments</span>
-            <ModeToggle raw={rawArguments} onChange={(raw) => {
-              if (raw) setArgumentsJson(JSON.stringify(argumentsValue, null, 2));
-              else {
-                try { setArgumentsValue(JSON.parse(argumentsJson) as Record<string, unknown>); } catch { return; }
-              }
-              setRawArguments(raw);
-            }} />
-          </div>
-          {rawArguments ? (
-            <textarea aria-label="Arguments JSON" value={argumentsJson} onChange={(event) => setArgumentsJson(event.currentTarget.value)} spellCheck={false} />
-          ) : (
-            <SchemaForm schema={promptSchema(selectedPrompt)} value={argumentsValue} onChange={(value) => setArgumentsValue(value as Record<string, unknown>)} />
-          )}
-        </section>
+        <ArgumentsEditor
+          key={selectedPrompt.name}
+          className="prompt-editor"
+          schema={promptSchema(selectedPrompt)}
+          draft={draft}
+          edited={draft !== initialDraft}
+          onChange={setDraft}
+          onReset={() => setDraft(undefined)}
+        />
         <div className="primitive-toolbar">
           <span>{selectedPrompt.arguments?.length ?? 0} arguments</span>
-          {isLoading && <CancelButton serverName={serverName} />}
+          {isRunning && <CancelButton serverName={serverName} />}
           <button
             className="primary-button"
             type="button"
             onClick={getPrompt}
-            disabled={isLoading}
+            disabled={isRunning}
           >
-            {isLoading ? (
+            {isRunning ? (
               <LoaderCircle className="spin" size={16} />
             ) : (
               <Play size={15} fill="currentColor" />
             )}
-            {isLoading ? "Loading" : "Get prompt"}
+            {isRunning ? "Loading" : "Get prompt"}
           </button>
         </div>
 

@@ -40,6 +40,8 @@ The activity section shows the latest retained semantic protocol events. The ful
 
 Tools are listed on the left and can be filtered or sorted. Selecting a tool shows its description, generated argument form, and input schema. The form handles common JSON Schema fields and can be switched to raw JSON when a server uses a schema that needs manual editing.
 
+Tools, resources, and prompts keep what you entered while the app is running, also when you switch to another tab or server, or connect again. **Reset** restores the initial arguments. Results are kept until the next connection.
+
 ![Tool workbench](assets/tool-workbench.png)
 
 Choose **Run tool** to send a manual call. Returned data is rendered with formatted and JSON views where appropriate. Calls update the retained protocol history and can be used as the basis for generated test calls in the Tests tab.

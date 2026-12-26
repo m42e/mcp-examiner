@@ -36,6 +36,7 @@ import {
   type TestRunStateUpdate,
 } from "./lib/run";
 import { discoveryErrorsForTab, discoveryErrorTitle } from "./lib/discovery";
+import { forgetKept } from "./lib/kept";
 import { importNotice, type Notice } from "./lib/notice";
 import { errorReport, errorText, isAuthorizationRequired, isCancelled } from "./lib/errors";
 import { isTauriRuntime } from "./lib/tauri";
@@ -372,6 +373,7 @@ function App() {
       }
       return next;
     });
+    result.profiles.forEach((profile) => forgetKept(profile.name));
     const definitions = result.inputs ?? [];
     setOauthRequiredNames((current) => {
       const next = { ...current };
@@ -539,6 +541,7 @@ function App() {
     });
     if (originalName) clearConnectionError(originalName);
     if (originalName && originalName !== profile.name) {
+      forgetKept(originalName);
       setSavedServers((current) => {
         const next = { ...current };
         if (current[originalName]) next[profile.name] = current[originalName];
@@ -743,6 +746,7 @@ function App() {
         delete next[profile.name];
         return next;
       });
+      forgetKept(profile.name, "result");
       setConnections((current) => ({
         ...current,
         [profile.name]: snapshot,

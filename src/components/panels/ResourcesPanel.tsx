@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
 import { Braces, FolderOpen, LoaderCircle } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
-import type { ResourceSummary, ResourceTemplateSummary, ErrorReport } from "../../contracts";
+import type { ResourceSummary, ResourceTemplateSummary } from "../../contracts";
 import { errorReport } from "../../lib/errors";
+import { noOutcome, runningOutcome, useKept } from "../../lib/kept";
 import { ErrorMessage } from "../primitives/ErrorMessage";
 import { getMcpAppResource, McpAppPreview } from "./McpAppPreview";
 import { CancelButton } from "../primitives/CancelButton";
@@ -23,19 +23,11 @@ export function ResourcesPanel({
   onActivity: () => Promise<void>;
 }) {
   const firstTarget = resources[0]?.uri ?? templates[0]?.uriTemplate ?? "";
-  const [selectedTarget, setSelectedTarget] = useState(firstTarget);
-  const [uri, setUri] = useState(firstTarget);
-  const [result, setResult] = useState<unknown | null>(null);
-  const [error, setError] = useState<ErrorReport | null>(null);
-  const [isReading, setIsReading] = useState(false);
-
-  useEffect(() => {
-    const nextTarget = resources[0]?.uri ?? templates[0]?.uriTemplate ?? "";
-    setSelectedTarget(nextTarget);
-    setUri(nextTarget);
-    setResult(null);
-    setError(null);
-  }, [serverName, resources, templates]);
+  const targets = [...resources.map(({ uri }) => uri), ...templates.map(({ uriTemplate }) => uriTemplate)];
+  const [keptTarget, setSelectedTarget] = useKept("draft", serverName, ["resources"], firstTarget);
+  const selectedTarget = targets.includes(keptTarget) ? keptTarget : firstTarget;
+  const [uri, setUri] = useKept("draft", serverName, ["resource", selectedTarget], selectedTarget);
+  const [{ isRunning, result, error }, setOutcome] = useKept("result", serverName, ["resource", selectedTarget], noOutcome);
 
   const selectedResource = resources.find(
     (resource) => resource.uri === selectedTarget,
@@ -49,20 +41,16 @@ export function ResourcesPanel({
 
   async function readResource() {
     if (!uri.trim()) return;
-    setIsReading(true);
-    setResult(null);
-    setError(null);
+    setOutcome(runningOutcome);
     try {
-      const output = await invoke<unknown>("read_resource", {
+      const result = await invoke<unknown>("read_resource", {
         request: { serverName, uri: uri.trim() },
       });
-      setResult(output);
-      await onActivity();
+      setOutcome({ ...noOutcome, result });
     } catch (readError) {
-      setError(errorReport(readError));
-    } finally {
-      setIsReading(false);
+      setOutcome({ ...noOutcome, error: errorReport(readError) });
     }
+    await onActivity();
   }
 
   if (!selectedResource && !selectedTemplate) {
@@ -87,12 +75,7 @@ export function ResourcesPanel({
               key={resource.uri}
               className={resource.uri === selectedTarget ? "tool-active" : ""}
               type="button"
-              onClick={() => {
-                setSelectedTarget(resource.uri);
-                setUri(resource.uri);
-                setResult(null);
-                setError(null);
-              }}
+              onClick={() => setSelectedTarget(resource.uri)}
             >
               <FolderOpen size={14} />
               <span>
@@ -108,12 +91,7 @@ export function ResourcesPanel({
                 template.uriTemplate === selectedTarget ? "tool-active" : ""
               }
               type="button"
-              onClick={() => {
-                setSelectedTarget(template.uriTemplate);
-                setUri(template.uriTemplate);
-                setResult(null);
-                setError(null);
-              }}
+              onClick={() => setSelectedTarget(template.uriTemplate)}
             >
               <Braces size={14} />
               <span>
@@ -156,19 +134,19 @@ export function ResourcesPanel({
           <span>
             {selectedResource?.mimeType ?? selectedTemplate?.mimeType ?? "Unknown MIME"}
           </span>
-          {isReading && <CancelButton serverName={serverName} />}
+          {isRunning && <CancelButton serverName={serverName} />}
           <button
             className="primary-button"
             type="button"
             onClick={readResource}
-            disabled={isReading || uri.trim().length === 0}
+            disabled={isRunning || uri.trim().length === 0}
           >
-            {isReading ? (
+            {isRunning ? (
               <LoaderCircle className="spin" size={16} />
             ) : (
               <FolderOpen size={15} />
             )}
-            {isReading ? "Reading" : "Read resource"}
+            {isRunning ? "Reading" : "Read resource"}
           </button>
         </div>
 

@@ -1,15 +1,16 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { ArrowDownAZ, LoaderCircle, Maximize2, Minimize2, Play, Search, WrapText, Wrench } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
-import type { ToolSummary, ErrorReport } from "../../contracts";
+import type { ToolSummary } from "../../contracts";
+import { parseArguments, type ArgumentsDraft } from "../../lib/arguments";
 import { errorReport } from "../../lib/errors";
-import { ErrorMessage } from "../primitives/ErrorMessage";
+import { noOutcome, runningOutcome, useKept } from "../../lib/kept";
 import { schemaObjectInitial } from "../../lib/schema";
+import { ArgumentsEditor } from "../primitives/ArgumentsEditor";
 import { CancelButton } from "../primitives/CancelButton";
+import { ErrorMessage } from "../primitives/ErrorMessage";
 import { MarkdownText } from "../primitives/MarkdownText";
-import { ModeToggle } from "../primitives/ModeToggle";
 import { ResultViewer } from "../primitives/ResultViewer";
-import { SchemaForm } from "../primitives/SchemaForm";
 
 type ToolSort = "default" | "name-asc" | "name-desc";
 
@@ -25,36 +26,20 @@ export function ToolsPanel({
   tools: ToolSummary[];
   onActivity: () => Promise<void>;
 }) {
-  const [selectedName, setSelectedName] = useState(tools[0]?.name ?? "");
-  const [toolQuery, setToolQuery] = useState("");
-  const [toolSort, setToolSort] = useState<ToolSort>("default");
-  const [argumentsValue, setArgumentsValue] = useState<Record<string, unknown>>(
-    schemaObjectInitial(tools[0]?.inputSchema),
-  );
-  const [argumentsJson, setArgumentsJson] = useState("{}");
-  const [rawArguments, setRawArguments] = useState(false);
+  const [selectedName, setSelectedName] = useKept("draft", serverName, ["tools"], tools[0]?.name ?? "");
+  const [toolQuery, setToolQuery] = useKept("draft", serverName, ["tools", "query"], "");
+  const [toolSort, setToolSort] = useKept<ToolSort>("draft", serverName, ["tools", "sort"], "default");
   const [renderMarkdown, setRenderMarkdown] = useState(true);
   const [schemaExpanded, setSchemaExpanded] = useState(false);
   const [schemaWrapped, setSchemaWrapped] = useState(false);
-  const [result, setResult] = useState<unknown | null>(null);
-  const [error, setError] = useState<ErrorReport | null>(null);
-  const [isRunning, setIsRunning] = useState(false);
-
-  useEffect(() => {
-    setSelectedName(tools[0]?.name ?? "");
-    setToolQuery("");
-    setToolSort("default");
-    setArgumentsValue(schemaObjectInitial(tools[0]?.inputSchema));
-    setArgumentsJson("{}");
-    setRawArguments(false);
-    setSchemaExpanded(false);
-    setSchemaWrapped(false);
-    setResult(null);
-    setError(null);
-  }, [serverName, tools]);
 
   const selectedTool =
     tools.find((tool) => tool.name === selectedName) ?? tools[0] ?? null;
+  // Arguments do not fit any more when the server changes the schema.
+  const toolPath = ["tool", selectedTool?.name ?? "", JSON.stringify(selectedTool?.inputSchema ?? null)];
+  const initialDraft: ArgumentsDraft = { value: schemaObjectInitial(selectedTool?.inputSchema), json: null };
+  const [draft, setDraft] = useKept("draft", serverName, toolPath, initialDraft);
+  const [{ isRunning, result, error }, setOutcome] = useKept("result", serverName, toolPath, noOutcome);
   const normalizedToolQuery = toolQuery.trim().toLowerCase();
   const visibleTools = tools
     .filter((tool) => {
@@ -75,32 +60,20 @@ export function ToolsPanel({
 
   async function runTool() {
     if (!selectedTool) return;
-    setIsRunning(true);
-    setResult(null);
-    setError(null);
+    setOutcome(runningOutcome);
     try {
-      const parsed = rawArguments ? JSON.parse(argumentsJson) as unknown : argumentsValue;
-      if (
-        parsed === null ||
-        Array.isArray(parsed) ||
-        typeof parsed !== "object"
-      ) {
-        throw new Error("Tool arguments must be a JSON object.");
-      }
-      const output = await invoke<unknown>("call_tool", {
+      const result = await invoke<unknown>("call_tool", {
         request: {
           serverName,
           toolName: selectedTool.name,
-          arguments: parsed,
+          arguments: parseArguments(draft),
         },
       });
-      setResult(output);
-      await onActivity();
+      setOutcome({ ...noOutcome, result });
     } catch (toolError) {
-      setError(errorReport(toolError));
-    } finally {
-      setIsRunning(false);
+      setOutcome({ ...noOutcome, error: errorReport(toolError) });
     }
+    await onActivity();
   }
 
   const toolFailed =
@@ -153,14 +126,7 @@ export function ToolsPanel({
               key={tool.name}
               className={tool.name === selectedTool.name ? "tool-active" : ""}
               type="button"
-              onClick={() => {
-                setSelectedName(tool.name);
-                setArgumentsValue(schemaObjectInitial(tool.inputSchema));
-                setArgumentsJson("{}");
-                setRawArguments(false);
-                setResult(null);
-                setError(null);
-              }}
+              onClick={() => setSelectedName(tool.name)}
             >
               <Wrench size={14} />
               <span>
@@ -211,33 +177,15 @@ export function ToolsPanel({
         )}
 
         <div className={`tool-editor-grid${schemaExpanded ? " schema-expanded" : ""}`}>
-          <section className="schema-editor">
-            <div className="field-heading">
-              <span>Arguments</span>
-              <ModeToggle raw={rawArguments} onChange={(raw) => {
-                if (raw) setArgumentsJson(JSON.stringify(argumentsValue, null, 2));
-                else {
-                  try { setArgumentsValue(JSON.parse(argumentsJson) as Record<string, unknown>); } catch { return; }
-                }
-                setRawArguments(raw);
-              }} />
-            </div>
-            {rawArguments ? (
-              <textarea
-                aria-label="Arguments JSON"
-                value={argumentsJson}
-                onChange={(event) => setArgumentsJson(event.currentTarget.value)}
-                spellCheck={false}
-              />
-            ) : (
-              <SchemaForm
-                schema={selectedTool.inputSchema}
-                value={argumentsValue}
-                onChange={(value) => setArgumentsValue(value as Record<string, unknown>)}
-                  renderMarkdown={renderMarkdown}
-              />
-            )}
-          </section>
+          <ArgumentsEditor
+            key={selectedTool.name}
+            schema={selectedTool.inputSchema}
+            draft={draft}
+            edited={draft !== initialDraft}
+            renderMarkdown={renderMarkdown}
+            onChange={setDraft}
+            onReset={() => setDraft(undefined)}
+          />
           <section className="tool-schema">
             <header className="tool-schema-header">
               <span>Input schema</span>
