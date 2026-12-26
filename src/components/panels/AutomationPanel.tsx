@@ -5,6 +5,7 @@ import { AlertTriangle, Check, ClipboardCheck, Download, FileUp, LoaderCircle, P
 import type { AutomatedRunResponse, ConnectionSnapshot, RunProgress, SaveReportResponse, ServerProfile } from "../../contracts";
 import type { TestDocument, TestRunState, TestRunStateUpdate } from "../../lib/run";
 import { generateTestDocument, generationItems } from "../../lib/testgen";
+import { CancelButton } from "../primitives/CancelButton";
 import { GenerationDialog } from "../dialogs/GenerationDialog";
 
 const testSetPlaceholder = `name: Server smoke test
@@ -254,6 +255,7 @@ export function AutomationPanel({
               {isRunning ? <LoaderCircle className="spin" size={15} /> : <Play size={15} />}
               {isRunning ? "Running" : "Run all"}
             </button>
+            {isRunning && <CancelButton serverName={profile.name} label="Cancel run" />}
           </div>
         </div>
         <textarea

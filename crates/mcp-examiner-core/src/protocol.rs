@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     future::Future,
-    sync::Arc,
+    sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -13,7 +13,7 @@ use rmcp::{
     },
     service::{
         ClientCacheConfig, ClientInitializeError, ClientLifecycleMode, ClientServiceExt,
-        RoleClient, RunningService,
+        RoleClient, RunningService, ServiceError,
     },
     transport::{
         AuthClient, StreamableHttpClientTransport, TokioChildProcess,
@@ -24,13 +24,28 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 use tokio::{process::Command, sync::Mutex, time::timeout};
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     HttpObservation, OAuthCredentialStore, OAuthSnapshot, ObservableHttpClient,
     PUBLISHED_PROTOCOL_VERSIONS, ProtocolSelection, Redactor, ResolutionContext, ResolutionError,
-    ServerProfile, TransportConfig, TransportRecorder, oauth::authorization_manager,
-    oauth::authorization_snapshot, resolve_profile,
+    ServerProfile, TransportConfig, TransportRecorder,
+    oauth::authorization_manager,
+    oauth::authorization_snapshot,
+    requests::{HttpRequestControl, Operation, Operations, RequestChannel, UserRequest},
+    resolve_profile,
 };
+
+/// Limit for the handshake and for each discovery list without a configured
+/// timeout. Starting a server may include downloading it, as with `npx`.
+const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
+/// Limit for calls without a configured timeout. Progress restarts it.
+const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long rmcp waits for `server/discover` before it tries `initialize`.
+const AUTO_DISCOVER_TIMEOUT: Duration = Duration::from_secs(10);
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+/// Lets the request timeout, which has the clearer error, fire first.
+const HTTP_TIMEOUT_MARGIN: Duration = Duration::from_millis(250);
 
 type LiveSession = RunningService<RoleClient, ClientInfo>;
 
@@ -58,8 +73,24 @@ pub enum ProtocolError {
     OAuth(String),
     #[error("automatic discovery failed ({discover}); legacy fallback failed ({legacy})")]
     AutoFallback { discover: String, legacy: String },
-    #[error("MCP request timed out after {0} ms")]
-    Timeout(u64),
+    #[error("{0}")]
+    Request(String),
+    #[error("the server returned error {code}: {message}{}", error_data(data))]
+    Server {
+        code: i32,
+        message: String,
+        data: Option<Value>,
+    },
+    #[error("the server did not complete the connection within {0} ms")]
+    ConnectTimeout(u64),
+    #[error(
+        "the server did not answer within {0} ms; raise the timeout in the server settings if it needs longer"
+    )]
+    RequestTimeout(u64),
+    #[error("cancelled")]
+    Cancelled,
+    #[error("the server was disconnected while the request was running")]
+    Closed,
     #[error("server did not provide negotiated peer information")]
     MissingPeerInfo,
     #[error("server negotiated protocol {actual}, but {expected} was requested")]
@@ -142,54 +173,109 @@ pub struct ProtocolEvent {
     pub payload: Value,
 }
 
-struct ManagedSession {
-    service: LiveSession,
+/// Ordered protocol events of a session. They stay available after it ended.
+struct EventLog {
     redactor: Redactor,
-    transport_recorder: Option<TransportRecorder>,
     started: Instant,
-    next_sequence: u64,
     events: Vec<ProtocolEvent>,
 }
 
-impl ManagedSession {
-    fn new(
-        service: LiveSession,
-        redactor: Redactor,
-        transport_recorder: Option<TransportRecorder>,
-    ) -> Self {
-        Self {
-            service,
+#[derive(Clone)]
+struct SharedEventLog(Arc<StdMutex<EventLog>>);
+
+impl SharedEventLog {
+    fn new(redactor: Redactor) -> Self {
+        Self(Arc::new(StdMutex::new(EventLog {
             redactor,
-            transport_recorder,
             started: Instant::now(),
-            next_sequence: 1,
             events: Vec::new(),
-        }
+        })))
     }
 
-    fn record(&mut self, direction: ProtocolEventDirection, method: &str, payload: Value) {
-        self.events.push(ProtocolEvent {
-            sequence: self.next_sequence,
-            elapsed_ms: self.started.elapsed().as_millis() as u64,
+    fn lock(&self) -> MutexGuard<'_, EventLog> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn record(&self, direction: ProtocolEventDirection, method: &str, payload: &Value) {
+        let mut log = self.lock();
+        let event = ProtocolEvent {
+            sequence: log.events.len() as u64 + 1,
+            elapsed_ms: log.started.elapsed().as_millis() as u64,
             direction,
             method: method.to_owned(),
-            payload: self.redactor.redact_json(&payload),
-        });
-        self.next_sequence += 1;
+            payload: log.redactor.redact_json(payload),
+        };
+        log.events.push(event);
+    }
+
+    /// Records the outcome of a request and returns its redacted result.
+    fn record_result(
+        &self,
+        method: &str,
+        result: Result<Value, ProtocolError>,
+    ) -> Result<Value, ProtocolError> {
+        let (direction, payload) = match &result {
+            Ok(result) => (
+                ProtocolEventDirection::ServerToClient,
+                self.lock().redactor.redact_json(result),
+            ),
+            Err(error) => (
+                match error {
+                    ProtocolError::Server { .. } => ProtocolEventDirection::ServerToClient,
+                    _ => ProtocolEventDirection::Internal,
+                },
+                serde_json::json!({"error": error.to_string()}),
+            ),
+        };
+        self.record(direction, method, &payload);
+        result.map(|_| payload)
+    }
+}
+
+struct ManagedSession {
+    service: LiveSession,
+    requests: RequestChannel,
+    log: SharedEventLog,
+    transport_recorder: Option<TransportRecorder>,
+}
+
+impl ManagedSession {
+    /// Ends the session, including requests that are still running.
+    async fn close(mut self) -> Result<(), ProtocolError> {
+        self.log.record(
+            ProtocolEventDirection::Internal,
+            "session/disconnect",
+            &Value::Null,
+        );
+        self.requests.closed.cancel();
+        if let Some(http) = &self.requests.http {
+            http.abort_all();
+        }
+        match self.service.close_with_timeout(SHUTDOWN_TIMEOUT).await {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => Err(ProtocolError::Shutdown(format!(
+                "it did not stop within {} ms",
+                SHUTDOWN_TIMEOUT.as_millis()
+            ))),
+            Err(error) => Err(ProtocolError::Shutdown(error.to_string())),
+        }
     }
 }
 
 #[derive(Default)]
 struct SessionState {
     sessions: HashMap<String, ManagedSession>,
-    histories: HashMap<String, Vec<ProtocolEvent>>,
+    logs: HashMap<String, SharedEventLog>,
     transport_histories: HashMap<String, Vec<HttpObservation>>,
     pending_transport_recorders: HashMap<String, TransportRecorder>,
 }
 
+/// Owns the live sessions. The state lock is only held for bookkeeping and
+/// never while waiting for a server.
 #[derive(Default)]
 pub struct SessionManager {
     state: Mutex<SessionState>,
+    operations: Operations,
 }
 
 impl SessionManager {
@@ -216,14 +302,50 @@ impl SessionManager {
         context: &ResolutionContext,
         oauth_store: Option<Arc<dyn OAuthCredentialStore>>,
     ) -> Result<ConnectionSnapshot, ProtocolError> {
+        let operation = self.operations.begin(&profile.name);
+        tokio::select! {
+            result = self.open_session(profile, context, oauth_store) => result,
+            () = operation.cancelled() => Err(ProtocolError::Cancelled),
+        }
+    }
+
+    /// Marks work on a server as running until the returned value is dropped,
+    /// so that [`Self::cancel`] also covers the gaps between its requests.
+    pub fn begin_operation(&self, server_name: &str) -> Operation {
+        self.operations.begin(server_name)
+    }
+
+    /// Cancels the connection attempt and all requests that are running for a
+    /// server. Returns whether there was anything to cancel.
+    pub fn cancel(&self, server_name: &str) -> bool {
+        self.operations.cancel(server_name)
+    }
+
+    async fn open_session(
+        &self,
+        profile: &ServerProfile,
+        context: &ResolutionContext,
+        oauth_store: Option<Arc<dyn OAuthCredentialStore>>,
+    ) -> Result<ConnectionSnapshot, ProtocolError> {
         let redactor = Redactor::for_connection(profile, context);
         let profile = resolve_profile(profile, context)?;
         if !profile.trusted {
             return Err(ProtocolError::UntrustedProfile(profile.name.clone()));
         }
+        let previous = self.state.lock().await.sessions.remove(&profile.name);
+        if let Some(previous) = previous {
+            previous.close().await?;
+        }
 
-        let (client_info, lifecycle, expected_version) = protocol_setup(&profile.protocol)?;
-        let (session, transport_recorder) = match &profile.transport {
+        let configured_timeout = profile
+            .timeout_ms
+            .filter(|timeout_ms| *timeout_ms > 0)
+            .map(Duration::from_millis);
+        let connect_timeout = configured_timeout.unwrap_or(DEFAULT_CONNECT_TIMEOUT);
+        let request_timeout = configured_timeout.unwrap_or(DEFAULT_REQUEST_TIMEOUT);
+
+        let (_, _, expected_version) = protocol_setup(&profile.protocol)?;
+        let (session, transport_recorder, http_control) = match &profile.transport {
             TransportConfig::Stdio {
                 command,
                 args,
@@ -249,170 +371,67 @@ impl SessionManager {
                     }
                 }
 
+                let (client_info, lifecycle, _) = protocol_setup(&profile.protocol)?;
+                // A server may ignore `server/discover`. Give the fallback to
+                // `initialize` the full timeout after that probe gave up.
+                let probe_timeout = match &profile.protocol {
+                    ProtocolSelection::Auto { .. } => AUTO_DISCOVER_TIMEOUT,
+                    _ => Duration::ZERO,
+                };
                 let transport = TokioChildProcess::new(process)?;
                 let session = await_connection(
-                    client_info.serve_with_lifecycle(transport, lifecycle),
-                    profile.timeout_ms,
+                    async {
+                        client_info
+                            .serve_with_lifecycle(transport, lifecycle)
+                            .await
+                            .map_err(connection_error)
+                    },
+                    connect_timeout + probe_timeout,
                 )
                 .await?;
-                (session, None)
+                (session, None, None)
             }
             TransportConfig::Http { url, headers, .. }
             | TransportConfig::Auto { url, headers, .. } => {
+                // The recorder stays registered when connecting fails so that
+                // the traffic can be inspected.
                 let recorder = self
-                    .take_pending_transport_recorder(&profile.name)
-                    .await
-                    .unwrap_or_else(|| TransportRecorder::new(redactor.clone()));
-                let config = StreamableHttpClientTransportConfig::with_uri(url.clone())
-                    .custom_headers(parse_headers(headers)?);
-                let mut oauth_manager = match authorization_manager(
-                    &profile,
-                    oauth_store.clone(),
-                    Some(recorder.clone()),
-                )
-                .await
-                {
-                    Ok(manager) => manager,
-                    Err(error) => {
-                        self.retain_pending_transport_recorder(&profile.name, recorder.clone())
-                            .await;
-                        return Err(error);
-                    }
+                    .oauth_transport_recorder(&profile.name, redactor.clone())
+                    .await;
+                let connect = |protocol: ProtocolSelection| {
+                    open_http_session(
+                        &profile,
+                        url,
+                        headers,
+                        protocol,
+                        oauth_store.clone(),
+                        recorder.clone(),
+                        connect_timeout,
+                        request_timeout,
+                    )
                 };
-                if let Some(manager) = oauth_manager.as_mut() {
-                    if let Err(error) = manager.initialize_from_store().await {
-                        self.retain_pending_transport_recorder(&profile.name, recorder.clone())
-                            .await;
-                        return Err(ProtocolError::OAuth(error.to_string()));
+                let (session, control) = match connect(profile.protocol.clone()).await {
+                    Ok(connected) => connected,
+                    Err(ProtocolError::OAuthAuthorizationRequired) => {
+                        return Err(ProtocolError::OAuthAuthorizationRequired);
                     }
-                }
-                let connection = match oauth_manager {
-                    Some(manager) => {
-                        let transport = StreamableHttpClientTransport::with_client(
-                            AuthClient::new(ObservableHttpClient::new(recorder.clone()), manager),
-                            config,
-                        );
-                        await_connection(
-                            client_info.serve_with_lifecycle(transport, lifecycle),
-                            profile.timeout_ms,
-                        )
-                        .await
-                    }
-                    None => {
-                        let transport = StreamableHttpClientTransport::with_client(
-                            ObservableHttpClient::new(recorder.clone()),
-                            config,
-                        );
-                        await_connection(
-                            client_info.serve_with_lifecycle(transport, lifecycle),
-                            profile.timeout_ms,
-                        )
-                        .await
-                    }
-                };
-                let session = match connection {
-                    Ok(session) => session,
-                    Err(discover_error)
-                        if matches!(profile.protocol, ProtocolSelection::Auto { .. }) =>
-                    {
-                        if matches!(discover_error, ProtocolError::OAuthAuthorizationRequired) {
-                            self.retain_pending_transport_recorder(&profile.name, recorder.clone())
-                                .await;
-                            return Err(ProtocolError::OAuthAuthorizationRequired);
-                        }
+                    Err(discover_error) => {
                         let ProtocolSelection::Auto { legacy_version } = &profile.protocol else {
-                            unreachable!()
+                            return Err(discover_error);
                         };
-                        let fallback_selection = ProtocolSelection::Legacy {
+                        let fallback = ProtocolSelection::Legacy {
                             version: legacy_version.clone(),
                         };
-                        let (client_info, lifecycle, _) = protocol_setup(&fallback_selection)?;
-                        let config = StreamableHttpClientTransportConfig::with_uri(url.clone())
-                            .custom_headers(parse_headers(headers)?);
-                        let mut oauth_manager = match authorization_manager(
-                            &profile,
-                            oauth_store.clone(),
-                            Some(recorder.clone()),
-                        )
-                        .await
-                        {
-                            Ok(manager) => manager,
-                            Err(error) => {
-                                self.retain_pending_transport_recorder(
-                                    &profile.name,
-                                    recorder.clone(),
-                                )
-                                .await;
-                                return Err(error);
-                            }
-                        };
-                        if let Some(manager) = oauth_manager.as_mut() {
-                            if let Err(error) = manager.initialize_from_store().await {
-                                self.retain_pending_transport_recorder(
-                                    &profile.name,
-                                    recorder.clone(),
-                                )
-                                .await;
-                                return Err(ProtocolError::OAuth(error.to_string()));
-                            }
-                        }
-                        let connection = match oauth_manager {
-                            Some(manager) => {
-                                let transport = StreamableHttpClientTransport::with_client(
-                                    AuthClient::new(
-                                        ObservableHttpClient::new(recorder.clone()),
-                                        manager,
-                                    ),
-                                    config,
-                                );
-                                await_connection(
-                                    client_info.serve_with_lifecycle(transport, lifecycle),
-                                    profile.timeout_ms,
-                                )
-                                .await
-                            }
-                            None => {
-                                let transport = StreamableHttpClientTransport::with_client(
-                                    ObservableHttpClient::new(recorder.clone()),
-                                    config,
-                                );
-                                await_connection(
-                                    client_info.serve_with_lifecycle(transport, lifecycle),
-                                    profile.timeout_ms,
-                                )
-                                .await
-                            }
-                        };
-                        match connection {
-                            Ok(session) => session,
-                            Err(ProtocolError::OAuthAuthorizationRequired) => {
-                                self.retain_pending_transport_recorder(
-                                    &profile.name,
-                                    recorder.clone(),
-                                )
-                                .await;
-                                return Err(ProtocolError::OAuthAuthorizationRequired);
-                            }
-                            Err(legacy_error) => {
-                                self.retain_pending_transport_recorder(
-                                    &profile.name,
-                                    recorder.clone(),
-                                )
-                                .await;
-                                return Err(ProtocolError::AutoFallback {
-                                    discover: discover_error.to_string(),
-                                    legacy: legacy_error.to_string(),
-                                });
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        self.retain_pending_transport_recorder(&profile.name, recorder.clone())
-                            .await;
-                        return Err(error);
+                        connect(fallback).await.map_err(|error| match error {
+                            ProtocolError::OAuthAuthorizationRequired => error,
+                            legacy_error => ProtocolError::AutoFallback {
+                                discover: discover_error.to_string(),
+                                legacy: legacy_error.to_string(),
+                            },
+                        })?
                     }
                 };
-                (session, Some(recorder))
+                (session, Some(recorder), Some(control))
             }
             other => {
                 return Err(ProtocolError::UnsupportedTransport(
@@ -421,21 +440,20 @@ impl SessionManager {
             }
         };
 
-        let authorization = if oauth_configured(&profile) {
-            authorization_snapshot(&profile, oauth_store.clone(), transport_recorder.clone())
-                .await
-                .ok()
-                .flatten()
-        } else if let Some(store) = oauth_store.as_ref() {
-            let has_stored_credentials = store.load().await.ok().flatten().is_some();
-            if has_stored_credentials {
-                authorization_snapshot(&profile, oauth_store.clone(), transport_recorder.clone())
-                    .await
-                    .ok()
-                    .flatten()
-            } else {
-                None
-            }
+        let has_oauth = oauth_configured(&profile)
+            || match oauth_store.as_ref() {
+                Some(store) => store.load().await.ok().flatten().is_some(),
+                None => false,
+            };
+        let authorization = if has_oauth {
+            timeout(
+                connect_timeout,
+                authorization_snapshot(&profile, oauth_store.clone(), transport_recorder.clone()),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .flatten()
         } else {
             None
         };
@@ -460,7 +478,7 @@ impl SessionManager {
 
         let mut discovery_errors = BTreeMap::new();
         let tools = if peer_info.capabilities.tools.is_some() {
-            match session.list_all_tools().await {
+            match discover(connect_timeout, session.list_all_tools()).await {
                 Ok(tools) => match tools
                     .into_iter()
                     .map(ToolSummary::try_from)
@@ -482,7 +500,7 @@ impl SessionManager {
         };
 
         let resources = if peer_info.capabilities.resources.is_some() {
-            match session.list_all_resources().await {
+            match discover(connect_timeout, session.list_all_resources()).await {
                 Ok(resources) => serialize_items(resources)?,
                 Err(error) => {
                     discovery_errors.insert("resources".to_owned(), error.to_string());
@@ -494,7 +512,7 @@ impl SessionManager {
         };
 
         let resource_templates = if peer_info.capabilities.resources.is_some() {
-            match session.list_all_resource_templates().await {
+            match discover(connect_timeout, session.list_all_resource_templates()).await {
                 Ok(templates) => serialize_items(templates)?,
                 Err(error) => {
                     discovery_errors.insert("resourceTemplates".to_owned(), error.to_string());
@@ -506,7 +524,7 @@ impl SessionManager {
         };
 
         let prompts = if peer_info.capabilities.prompts.is_some() {
-            match session.list_all_prompts().await {
+            match discover(connect_timeout, session.list_all_prompts()).await {
                 Ok(prompts) => serialize_items(prompts)?,
                 Err(error) => {
                     discovery_errors.insert("prompts".to_owned(), error.to_string());
@@ -535,11 +553,11 @@ impl SessionManager {
             discovery_errors,
         };
 
-        let mut managed = ManagedSession::new(session, redactor, transport_recorder);
-        managed.record(
+        let log = SharedEventLog::new(redactor);
+        log.record(
             ProtocolEventDirection::Internal,
             "session/connect",
-            serde_json::json!({
+            &serde_json::json!({
                 "protocolVersion": snapshot.protocol_version,
                 "tools": snapshot.tools.len(),
                 "resources": snapshot.resources.len(),
@@ -548,27 +566,50 @@ impl SessionManager {
                 "discoveryErrors": snapshot.discovery_errors,
             }),
         );
-        let previous = {
-            let mut state = self.state.lock().await;
-            state.histories.remove(&profile.name);
-            state.transport_histories.remove(&profile.name);
-            state.sessions.insert(profile.name.clone(), managed)
+        let managed = ManagedSession {
+            requests: RequestChannel {
+                peer: session.peer().clone(),
+                http: http_control,
+                timeout: request_timeout,
+                closed: CancellationToken::new(),
+            },
+            service: session,
+            log: log.clone(),
+            transport_recorder,
         };
-        if let Some(previous) = previous {
-            let events = previous.events.clone();
-            previous
-                .service
-                .cancel()
-                .await
-                .map_err(|error| ProtocolError::Shutdown(error.to_string()))?;
-            self.state
-                .lock()
-                .await
-                .histories
-                .insert(profile.name.clone(), events);
-        }
+        let mut state = self.state.lock().await;
+        state.pending_transport_recorders.remove(&profile.name);
+        state.transport_histories.remove(&profile.name);
+        state.logs.insert(profile.name.clone(), log);
+        state.sessions.insert(profile.name.clone(), managed);
 
         Ok(snapshot)
+    }
+
+    /// Sends a request and records it. Other sessions and calls stay usable
+    /// while the server is working.
+    async fn request(
+        &self,
+        server_name: &str,
+        method: &str,
+        payload: Value,
+        request: UserRequest,
+    ) -> Result<Value, ProtocolError> {
+        let operation = self.operations.begin(server_name);
+        let (requests, log) = {
+            let state = self.state.lock().await;
+            let session = state
+                .sessions
+                .get(server_name)
+                .ok_or_else(|| ProtocolError::NotConnected(server_name.to_owned()))?;
+            (session.requests.clone(), session.log.clone())
+        };
+        if let Some(arguments) = payload.get("arguments") {
+            log.lock().redactor.register_sensitive_json(arguments);
+        }
+        log.record(ProtocolEventDirection::ClientToServer, method, &payload);
+        let result = requests.send(request, &operation).await;
+        log.record_result(method, result)
     }
 
     pub async fn call_tool(
@@ -582,58 +623,37 @@ impl SessionManager {
             Value::Null => JsonObject::new(),
             _ => return Err(ProtocolError::InvalidToolArguments),
         };
-        let mut state = self.state.lock().await;
-        let session = state
-            .sessions
-            .get_mut(server_name)
-            .ok_or_else(|| ProtocolError::NotConnected(server_name.to_owned()))?;
-        session
-            .redactor
-            .register_sensitive_json(&Value::Object(arguments.clone()));
-        session.record(
-            ProtocolEventDirection::ClientToServer,
+        self.request(
+            server_name,
             "tools/call",
             serde_json::json!({"name": tool_name, "arguments": arguments}),
-        );
-        let result = session
-            .service
-            .call_tool(CallToolRequestParams::new(tool_name.to_owned()).with_arguments(arguments))
-            .await
-            .map_err(|error| ProtocolError::Connect(error.to_string()));
-        record_result(session, "tools/call", result)
+            UserRequest::CallTool(
+                CallToolRequestParams::new(tool_name.to_owned()).with_arguments(arguments),
+            ),
+        )
+        .await
     }
 
     pub async fn disconnect(&self, server_name: &str) -> Result<(), ProtocolError> {
-        let mut session = self
+        let session = self
             .state
             .lock()
             .await
             .sessions
             .remove(server_name)
             .ok_or_else(|| ProtocolError::NotConnected(server_name.to_owned()))?;
-        session.record(
-            ProtocolEventDirection::Internal,
-            "session/disconnect",
-            Value::Null,
-        );
-        let shutdown = session
-            .service
-            .cancel()
-            .await
-            .map_err(|error| ProtocolError::Shutdown(error.to_string()));
-        let transport_events = session
-            .transport_recorder
+        let recorder = session.transport_recorder.clone();
+        let shutdown = session.close().await;
+        let observations = recorder
             .as_ref()
             .map(TransportRecorder::observations)
             .unwrap_or_default();
-        let mut state = self.state.lock().await;
-        state
-            .histories
-            .insert(server_name.to_owned(), session.events);
-        state
+        self.state
+            .lock()
+            .await
             .transport_histories
-            .insert(server_name.to_owned(), transport_events);
-        shutdown.map(|_| ())
+            .insert(server_name.to_owned(), observations);
+        shutdown
     }
 
     pub async fn read_resource(
@@ -641,22 +661,13 @@ impl SessionManager {
         server_name: &str,
         uri: &str,
     ) -> Result<Value, ProtocolError> {
-        let mut state = self.state.lock().await;
-        let session = state
-            .sessions
-            .get_mut(server_name)
-            .ok_or_else(|| ProtocolError::NotConnected(server_name.to_owned()))?;
-        session.record(
-            ProtocolEventDirection::ClientToServer,
+        self.request(
+            server_name,
             "resources/read",
             serde_json::json!({"uri": uri}),
-        );
-        let result = session
-            .service
-            .read_resource(ReadResourceRequestParams::new(uri))
-            .await
-            .map_err(|error| ProtocolError::Connect(error.to_string()));
-        record_result(session, "resources/read", result)
+            UserRequest::ReadResource(ReadResourceRequestParams::new(uri)),
+        )
+        .await
     }
 
     pub async fn get_prompt(
@@ -670,36 +681,23 @@ impl SessionManager {
             Value::Null => JsonObject::new(),
             _ => return Err(ProtocolError::InvalidPromptArguments),
         };
-        let mut state = self.state.lock().await;
-        let session = state
-            .sessions
-            .get_mut(server_name)
-            .ok_or_else(|| ProtocolError::NotConnected(server_name.to_owned()))?;
-        session
-            .redactor
-            .register_sensitive_json(&Value::Object(arguments.clone()));
-        session.record(
-            ProtocolEventDirection::ClientToServer,
+        self.request(
+            server_name,
             "prompts/get",
             serde_json::json!({"name": prompt_name, "arguments": arguments}),
-        );
-        let result = session
-            .service
-            .get_prompt(
+            UserRequest::GetPrompt(
                 GetPromptRequestParams::new(prompt_name.to_owned()).with_arguments(arguments),
-            )
-            .await
-            .map_err(|error| ProtocolError::Connect(error.to_string()));
-        record_result(session, "prompts/get", result)
+            ),
+        )
+        .await
     }
 
     pub async fn events(&self, server_name: &str) -> Vec<ProtocolEvent> {
         let state = self.state.lock().await;
         state
-            .sessions
+            .logs
             .get(server_name)
-            .map(|session| session.events.clone())
-            .or_else(|| state.histories.get(server_name).cloned())
+            .map(|log| log.lock().events.clone())
             .unwrap_or_default()
     }
 
@@ -732,56 +730,86 @@ impl SessionManager {
             .or_insert_with(|| TransportRecorder::new(redactor))
             .clone()
     }
+}
 
-    async fn take_pending_transport_recorder(
-        &self,
-        server_name: &str,
-    ) -> Option<TransportRecorder> {
-        self.state
-            .lock()
-            .await
-            .pending_transport_recorders
-            .remove(server_name)
-    }
+/// Connects to an HTTP server with one protocol selection.
+#[allow(clippy::too_many_arguments)]
+async fn open_http_session(
+    profile: &ServerProfile,
+    url: &str,
+    headers: &BTreeMap<String, String>,
+    protocol: ProtocolSelection,
+    oauth_store: Option<Arc<dyn OAuthCredentialStore>>,
+    recorder: TransportRecorder,
+    connect_timeout: Duration,
+    request_timeout: Duration,
+) -> Result<(LiveSession, HttpRequestControl), ProtocolError> {
+    let control = HttpRequestControl::new(request_timeout + HTTP_TIMEOUT_MARGIN);
+    // Stops a request that is still waiting when connecting fails or is cancelled.
+    let abort_on_drop = AbortOnDrop(Some(control.clone()));
+    let session = await_connection(
+        async {
+            let (client_info, lifecycle, _) = protocol_setup(&protocol)?;
+            let config = StreamableHttpClientTransportConfig::with_uri(url.to_owned())
+                .custom_headers(parse_headers(headers)?);
+            let client = ObservableHttpClient::new(recorder.clone(), control.clone());
+            match authorization_manager(profile, oauth_store, Some(recorder)).await? {
+                Some(mut manager) => {
+                    manager
+                        .initialize_from_store()
+                        .await
+                        .map_err(|error| ProtocolError::OAuth(error.to_string()))?;
+                    let transport = StreamableHttpClientTransport::with_client(
+                        AuthClient::new(client, manager),
+                        config,
+                    );
+                    client_info.serve_with_lifecycle(transport, lifecycle).await
+                }
+                None => {
+                    let transport = StreamableHttpClientTransport::with_client(client, config);
+                    client_info.serve_with_lifecycle(transport, lifecycle).await
+                }
+            }
+            .map_err(connection_error)
+        },
+        connect_timeout,
+    )
+    .await?;
+    abort_on_drop.disarm();
+    Ok((session, control))
+}
 
-    async fn retain_pending_transport_recorder(
-        &self,
-        server_name: &str,
-        recorder: TransportRecorder,
-    ) {
-        self.state
-            .lock()
-            .await
-            .pending_transport_recorders
-            .insert(server_name.to_owned(), recorder);
+struct AbortOnDrop(Option<HttpRequestControl>);
+
+impl AbortOnDrop {
+    fn disarm(mut self) {
+        self.0 = None;
     }
 }
 
-fn record_result<T: Serialize>(
-    session: &mut ManagedSession,
-    method: &str,
-    result: Result<T, ProtocolError>,
-) -> Result<Value, ProtocolError> {
-    match result {
-        Ok(result) => {
-            let result = serde_json::to_value(result)?;
-            let result = session.redactor.redact_json(&result);
-            session.record(
-                ProtocolEventDirection::ServerToClient,
-                method,
-                result.clone(),
-            );
-            Ok(result)
-        }
-        Err(error) => {
-            session.record(
-                ProtocolEventDirection::ServerToClient,
-                method,
-                serde_json::json!({"error": error.to_string()}),
-            );
-            Err(error)
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        if let Some(control) = &self.0 {
+            control.abort_all();
         }
     }
+}
+
+/// Limits a discovery request, which may span any number of pages.
+async fn discover<T>(
+    limit: Duration,
+    request: impl Future<Output = Result<T, ServiceError>>,
+) -> Result<T, ProtocolError> {
+    match timeout(limit, request).await {
+        Ok(result) => result.map_err(|error| ProtocolError::Request(error.to_string())),
+        Err(_) => Err(ProtocolError::RequestTimeout(limit.as_millis() as u64)),
+    }
+}
+
+fn error_data(data: &Option<Value>) -> String {
+    data.as_ref()
+        .map(|data| format!(" ({data})"))
+        .unwrap_or_default()
 }
 
 fn serialize_items<T: Serialize>(items: Vec<T>) -> Result<Vec<Value>, serde_json::Error> {
@@ -859,20 +887,13 @@ fn protocol_setup(
     }
 }
 
-async fn await_connection<F>(
-    connect_future: F,
-    timeout_ms: Option<u64>,
-) -> Result<LiveSession, ProtocolError>
-where
-    F: Future<Output = Result<LiveSession, ClientInitializeError>>,
-{
-    match timeout_ms {
-        Some(timeout_ms) => timeout(Duration::from_millis(timeout_ms), connect_future)
-            .await
-            .map_err(|_| ProtocolError::Timeout(timeout_ms))?
-            .map_err(connection_error),
-        None => connect_future.await.map_err(connection_error),
-    }
+async fn await_connection(
+    connection: impl Future<Output = Result<LiveSession, ProtocolError>>,
+    limit: Duration,
+) -> Result<LiveSession, ProtocolError> {
+    timeout(limit, connection)
+        .await
+        .unwrap_or_else(|_| Err(ProtocolError::ConnectTimeout(limit.as_millis() as u64)))
 }
 
 fn connection_error(error: ClientInitializeError) -> ProtocolError {

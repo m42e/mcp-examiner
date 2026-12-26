@@ -70,7 +70,7 @@ export function ServerDialog({
           <label><span>Name</span><input autoFocus value={draft.name} onChange={(event) => update({ name: event.currentTarget.value })} /></label>
           <label><span>Transport</span><select value={draft.transportType} onChange={(event) => update({ transportType: event.currentTarget.value as TransportConfig["type"] })}><option value="stdio">Standard I/O</option><option value="http">Streamable HTTP</option><option value="sse">HTTP + SSE</option><option value="auto">Auto-detect</option><option value="websocket">WebSocket</option></select></label>
           <label><span>Protocol</span><select value={draft.protocol} onChange={(event) => update({ protocol: event.currentTarget.value })}><option value="auto">Auto negotiate</option>{protocolVersions.map((version) => <option key={version} value={`exact:${version}`}>{version}</option>)}</select></label>
-          <label><span>Timeout (ms)</span><input type="number" min="1" value={draft.timeout} onChange={(event) => update({ timeout: event.currentTarget.value })} placeholder="Default" /></label>
+          <label><span>Timeout (ms)</span><input type="number" min="1" value={draft.timeout} onChange={(event) => update({ timeout: event.currentTarget.value })} placeholder="Default" title="Limit for connecting and for each request. Defaults: 60000 ms to connect, 300000 ms per request." /></label>
 
           {remote ? (
             <>

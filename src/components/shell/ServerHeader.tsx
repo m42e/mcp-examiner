@@ -1,5 +1,6 @@
 import { ChevronDown, LoaderCircle, LogIn, Pencil, PlugZap, RefreshCw, Unplug, X } from "lucide-react";
 import type { AppInfo, ConnectionSnapshot, ServerProfile } from "../../contracts";
+import { CancelButton } from "../primitives/CancelButton";
 import { endpointLabel, protocolValue } from "../../lib/profile";
 
 export type ServerHeaderProps = {
@@ -107,6 +108,7 @@ export function ServerHeader({
             </button>
           )
         )}
+        {connecting && !oauthLoggingIn && <CancelButton serverName={profile.name} />}
         {connection ? (
           <button
             className="secondary-button"

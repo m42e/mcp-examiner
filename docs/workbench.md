@@ -60,6 +60,14 @@ The **Protocol** tab is transport-independent. It lists ordered semantic lifecyc
 
 The **Console** tab keeps the current connection error and related runtime messages visible. A failed connection can be retried after correcting the profile, resolving an input, or completing OAuth.
 
+## Timeouts and cancelling
+
+The **Timeout** of a server limits the connection handshake, each discovery list, and each tool, resource, or prompt request. Progress notifications from the server restart the limit. Without a configured timeout, connecting is limited to 60 seconds and a request to 5 minutes.
+
+**Cancel** is available while a server is connecting, while a request is running, and during a test run. The server is sent `notifications/cancelled` for a request. Calls that a cancelled test run did not reach are reported as errors.
+
+A server that hangs does not affect other servers, and it can always be disconnected.
+
 ## Save configuration
 
 Use the server rail save button to write changed servers back to the configuration files they were loaded from. New servers go to the most recently opened file. Only those entries change: unchanged servers, fields the app does not know, `inputs`, and everything else in files such as `~/.claude.json` or VS Code's `mcp.json` are kept. A file that is no longer valid JSON is not overwritten.

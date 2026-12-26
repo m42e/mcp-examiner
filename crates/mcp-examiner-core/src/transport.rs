@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sse_stream::Sse;
 
-use crate::Redactor;
+use crate::{Redactor, requests::HttpRequestControl};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -363,10 +363,11 @@ fn observe_sse_stream(
 pub struct ObservableHttpClient {
     client: reqwest::Client,
     recorder: TransportRecorder,
+    control: HttpRequestControl,
 }
 
 impl ObservableHttpClient {
-    pub fn new(recorder: TransportRecorder) -> Self {
+    pub fn new(recorder: TransportRecorder, control: HttpRequestControl) -> Self {
         Self {
             client: reqwest::Client::builder()
                 .pool_max_idle_per_host(0)
@@ -374,6 +375,207 @@ impl ObservableHttpClient {
                 .build()
                 .expect("failed to build HTTP client"),
             recorder,
+            control,
+        }
+    }
+
+    /// Sends a POST request and stores the index of its observation.
+    #[allow(clippy::too_many_arguments)]
+    async fn send_post(
+        &self,
+        uri: Arc<str>,
+        message: ClientJsonRpcMessage,
+        session_id: Option<Arc<str>>,
+        auth_header: Option<String>,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+        max_sse_event_size: usize,
+        observation: &mut Option<usize>,
+    ) -> Result<StreamableHttpPostResponse, StreamableHttpError<reqwest::Error>> {
+        let has_content_type = has_content_type(&custom_headers);
+        let mut builder = self
+            .client
+            .post(uri.as_ref())
+            .header(ACCEPT, [EVENT_STREAM_MIME_TYPE, JSON_MIME_TYPE].join(", "));
+        builder = bearer_header(builder, auth_header);
+        builder = apply_custom_headers(builder, custom_headers)?;
+        if !has_content_type {
+            builder = builder.header(CONTENT_TYPE, JSON_MIME_TYPE);
+        }
+        if let Some(session_id) = session_id {
+            builder = builder.header(HEADER_SESSION_ID, session_id.as_ref());
+        }
+        let body = serde_json::to_vec(&message).map_err(StreamableHttpError::Deserialize)?;
+        let request = builder
+            .body(body)
+            .build()
+            .map_err(StreamableHttpError::Client)?;
+        let index = self.recorder.record_request(&request, Some(&message));
+        *observation = Some(index);
+        let response = match self.client.execute(request).await {
+            Ok(response) => response,
+            Err(error) => {
+                self.recorder
+                    .finish(index, None, None, None, Some(&error.to_string()));
+                return Err(StreamableHttpError::Client(error));
+            }
+        };
+        self.recorder
+            .record_response_headers(index, response.headers());
+        let status = response.status();
+        let session_id = response_session_id(&response);
+        let content_type = content_type(&response);
+        if status == reqwest::StatusCode::UNAUTHORIZED
+            && let Some(header) = response.headers().get(WWW_AUTHENTICATE)
+        {
+            let error = match header.to_str() {
+                Ok(header) => {
+                    StreamableHttpError::AuthRequired(AuthRequiredError::new(header.to_owned()))
+                }
+                Err(_) => StreamableHttpError::UnexpectedServerResponse(
+                    "invalid www-authenticate header value".into(),
+                ),
+            };
+            self.recorder.finish(
+                index,
+                None,
+                None,
+                session_id.as_deref(),
+                Some(&error.to_string()),
+            );
+            return Err(error);
+        }
+        if status == reqwest::StatusCode::FORBIDDEN
+            && let Some(header) = response.headers().get(WWW_AUTHENTICATE)
+        {
+            let error = match header.to_str() {
+                Ok(header) => StreamableHttpError::InsufficientScope(InsufficientScopeError::new(
+                    header.to_owned(),
+                    extract_scope_from_header(header),
+                )),
+                Err(_) => StreamableHttpError::UnexpectedServerResponse(
+                    "invalid www-authenticate header value".into(),
+                ),
+            };
+            self.recorder.finish(
+                index,
+                None,
+                None,
+                session_id.as_deref(),
+                Some(&error.to_string()),
+            );
+            return Err(error);
+        }
+        if matches!(
+            status,
+            reqwest::StatusCode::ACCEPTED | reqwest::StatusCode::NO_CONTENT
+        ) {
+            self.recorder
+                .finish(index, Some("accepted"), None, session_id.as_deref(), None);
+            return Ok(StreamableHttpPostResponse::Accepted);
+        }
+        if status == reqwest::StatusCode::NOT_FOUND && session_id.is_some() {
+            let error = StreamableHttpError::SessionExpired;
+            self.recorder.finish(
+                index,
+                None,
+                None,
+                session_id.as_deref(),
+                Some(&error.to_string()),
+            );
+            return Err(error);
+        }
+        let content_length = response.content_length();
+        if status.is_success()
+            && content_length == Some(0)
+            && matches!(
+                &message,
+                ClientJsonRpcMessage::Notification(_)
+                    | ClientJsonRpcMessage::Response(_)
+                    | ClientJsonRpcMessage::Error(_)
+            )
+        {
+            self.recorder
+                .finish(index, Some("accepted"), None, session_id.as_deref(), None);
+            return Ok(StreamableHttpPostResponse::Accepted);
+        }
+        if !status.is_success() {
+            let body = response
+                .text()
+                .await
+                .unwrap_or_else(|_| "<failed to read response body>".to_owned());
+            if content_type
+                .as_deref()
+                .is_some_and(|value| value.starts_with(JSON_MIME_TYPE))
+                && let Some(message) = parse_json_rpc_error(&body)
+            {
+                let response_body = serde_json::to_value(&message).ok();
+                self.recorder.finish(
+                    index,
+                    Some("json"),
+                    response_body,
+                    session_id.as_deref(),
+                    None,
+                );
+                return Ok(StreamableHttpPostResponse::Json(message, session_id));
+            }
+            let error = StreamableHttpError::UnexpectedServerResponse(Cow::Owned(format!(
+                "HTTP {status}: {body}"
+            )));
+            self.recorder.finish(
+                index,
+                None,
+                None,
+                session_id.as_deref(),
+                Some(&error.to_string()),
+            );
+            return Err(error);
+        }
+        match content_type.as_deref() {
+            Some(value) if value.starts_with(EVENT_STREAM_MIME_TYPE) => {
+                let stream = bounded_sse_stream(response.bytes_stream(), max_sse_event_size);
+                self.recorder
+                    .finish(index, Some("sse"), None, session_id.as_deref(), None);
+                Ok(StreamableHttpPostResponse::Sse(
+                    observe_sse_stream(stream, self.recorder.clone(), index),
+                    session_id,
+                ))
+            }
+            Some(value) if value.starts_with(JSON_MIME_TYPE) => {
+                match response.json::<ServerJsonRpcMessage>().await {
+                    Ok(message) => {
+                        let response_body = serde_json::to_value(&message).ok();
+                        self.recorder.finish(
+                            index,
+                            Some("json"),
+                            response_body,
+                            session_id.as_deref(),
+                            None,
+                        );
+                        Ok(StreamableHttpPostResponse::Json(message, session_id))
+                    }
+                    Err(_) => {
+                        self.recorder.finish(
+                            index,
+                            Some("accepted"),
+                            None,
+                            session_id.as_deref(),
+                            None,
+                        );
+                        Ok(StreamableHttpPostResponse::Accepted)
+                    }
+                }
+            }
+            _ => {
+                let error = StreamableHttpError::UnexpectedContentType(content_type);
+                self.recorder.finish(
+                    index,
+                    None,
+                    None,
+                    session_id.as_deref(),
+                    Some(&error.to_string()),
+                );
+                Err(error)
+            }
         }
     }
 }
@@ -592,193 +794,37 @@ impl StreamableHttpClient for ObservableHttpClient {
         session_id: Option<Arc<str>>,
         auth_header: Option<String>,
         custom_headers: HashMap<HeaderName, HeaderValue>,
-        _max_sse_event_size: usize,
+        max_sse_event_size: usize,
     ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
-        let has_content_type = has_content_type(&custom_headers);
-        let mut builder = self
-            .client
-            .post(uri.as_ref())
-            .header(ACCEPT, [EVENT_STREAM_MIME_TYPE, JSON_MIME_TYPE].join(", "));
-        builder = bearer_header(builder, auth_header);
-        builder = apply_custom_headers(builder, custom_headers)?;
-        if !has_content_type {
-            builder = builder.header(CONTENT_TYPE, JSON_MIME_TYPE);
-        }
-        if let Some(session_id) = session_id {
-            builder = builder.header(HEADER_SESSION_ID, session_id.as_ref());
-        }
-        let body = serde_json::to_vec(&message).map_err(StreamableHttpError::Deserialize)?;
-        let request = builder
-            .body(body)
-            .build()
-            .map_err(StreamableHttpError::Client)?;
-        let index = self.recorder.record_request(&request, Some(&message));
-        let response = match self.client.execute(request).await {
-            Ok(response) => response,
-            Err(error) => {
-                self.recorder
-                    .finish(index, None, None, None, Some(&error.to_string()));
-                return Err(StreamableHttpError::Client(error));
-            }
+        let id = match &message {
+            ClientJsonRpcMessage::Request(request) => Some(request.id.clone()),
+            _ => None,
         };
-        self.recorder
-            .record_response_headers(index, response.headers());
-        let status = response.status();
-        let session_id = response_session_id(&response);
-        let content_type = content_type(&response);
-        if status == reqwest::StatusCode::UNAUTHORIZED
-            && let Some(header) = response.headers().get(WWW_AUTHENTICATE)
-        {
-            let error = match header.to_str() {
-                Ok(header) => {
-                    StreamableHttpError::AuthRequired(AuthRequiredError::new(header.to_owned()))
-                }
-                Err(_) => StreamableHttpError::UnexpectedServerResponse(
-                    "invalid www-authenticate header value".into(),
-                ),
-            };
-            self.recorder.finish(
-                index,
-                None,
-                None,
-                session_id.as_deref(),
-                Some(&error.to_string()),
-            );
-            return Err(error);
+        let limit = self.control.limit();
+        let mut observation = None;
+        let (kind, reason) = tokio::select! {
+            result = self.send_post(
+                uri,
+                message,
+                session_id,
+                auth_header,
+                custom_headers,
+                max_sse_event_size,
+                &mut observation,
+            ) => return result,
+            () = self.control.aborted(id.as_ref()) => (
+                std::io::ErrorKind::Interrupted,
+                "the request was cancelled before the server responded".to_owned(),
+            ),
+            () = tokio::time::sleep(limit) => (
+                std::io::ErrorKind::TimedOut,
+                format!("the server did not respond within {} ms", limit.as_millis()),
+            ),
+        };
+        if let Some(index) = observation {
+            self.recorder.finish(index, None, None, None, Some(&reason));
         }
-        if status == reqwest::StatusCode::FORBIDDEN
-            && let Some(header) = response.headers().get(WWW_AUTHENTICATE)
-        {
-            let error = match header.to_str() {
-                Ok(header) => StreamableHttpError::InsufficientScope(InsufficientScopeError::new(
-                    header.to_owned(),
-                    extract_scope_from_header(header),
-                )),
-                Err(_) => StreamableHttpError::UnexpectedServerResponse(
-                    "invalid www-authenticate header value".into(),
-                ),
-            };
-            self.recorder.finish(
-                index,
-                None,
-                None,
-                session_id.as_deref(),
-                Some(&error.to_string()),
-            );
-            return Err(error);
-        }
-        if matches!(
-            status,
-            reqwest::StatusCode::ACCEPTED | reqwest::StatusCode::NO_CONTENT
-        ) {
-            self.recorder
-                .finish(index, Some("accepted"), None, session_id.as_deref(), None);
-            return Ok(StreamableHttpPostResponse::Accepted);
-        }
-        if status == reqwest::StatusCode::NOT_FOUND && session_id.is_some() {
-            let error = StreamableHttpError::SessionExpired;
-            self.recorder.finish(
-                index,
-                None,
-                None,
-                session_id.as_deref(),
-                Some(&error.to_string()),
-            );
-            return Err(error);
-        }
-        let content_length = response.content_length();
-        if status.is_success()
-            && content_length == Some(0)
-            && matches!(
-                &message,
-                ClientJsonRpcMessage::Notification(_)
-                    | ClientJsonRpcMessage::Response(_)
-                    | ClientJsonRpcMessage::Error(_)
-            )
-        {
-            self.recorder
-                .finish(index, Some("accepted"), None, session_id.as_deref(), None);
-            return Ok(StreamableHttpPostResponse::Accepted);
-        }
-        if !status.is_success() {
-            let body = response
-                .text()
-                .await
-                .unwrap_or_else(|_| "<failed to read response body>".to_owned());
-            if content_type
-                .as_deref()
-                .is_some_and(|value| value.starts_with(JSON_MIME_TYPE))
-                && let Some(message) = parse_json_rpc_error(&body)
-            {
-                let response_body = serde_json::to_value(&message).ok();
-                self.recorder.finish(
-                    index,
-                    Some("json"),
-                    response_body,
-                    session_id.as_deref(),
-                    None,
-                );
-                return Ok(StreamableHttpPostResponse::Json(message, session_id));
-            }
-            let error = StreamableHttpError::UnexpectedServerResponse(Cow::Owned(format!(
-                "HTTP {status}: {body}"
-            )));
-            self.recorder.finish(
-                index,
-                None,
-                None,
-                session_id.as_deref(),
-                Some(&error.to_string()),
-            );
-            return Err(error);
-        }
-        match content_type.as_deref() {
-            Some(value) if value.starts_with(EVENT_STREAM_MIME_TYPE) => {
-                let stream = bounded_sse_stream(response.bytes_stream(), _max_sse_event_size);
-                self.recorder
-                    .finish(index, Some("sse"), None, session_id.as_deref(), None);
-                Ok(StreamableHttpPostResponse::Sse(
-                    observe_sse_stream(stream, self.recorder.clone(), index),
-                    session_id,
-                ))
-            }
-            Some(value) if value.starts_with(JSON_MIME_TYPE) => {
-                match response.json::<ServerJsonRpcMessage>().await {
-                    Ok(message) => {
-                        let response_body = serde_json::to_value(&message).ok();
-                        self.recorder.finish(
-                            index,
-                            Some("json"),
-                            response_body,
-                            session_id.as_deref(),
-                            None,
-                        );
-                        Ok(StreamableHttpPostResponse::Json(message, session_id))
-                    }
-                    Err(_) => {
-                        self.recorder.finish(
-                            index,
-                            Some("accepted"),
-                            None,
-                            session_id.as_deref(),
-                            None,
-                        );
-                        Ok(StreamableHttpPostResponse::Accepted)
-                    }
-                }
-            }
-            _ => {
-                let error = StreamableHttpError::UnexpectedContentType(content_type);
-                self.recorder.finish(
-                    index,
-                    None,
-                    None,
-                    session_id.as_deref(),
-                    Some(&error.to_string()),
-                );
-                Err(error)
-            }
-        }
+        Err(StreamableHttpError::Io(std::io::Error::new(kind, reason)))
     }
 
     async fn delete_session(

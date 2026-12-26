@@ -558,6 +558,7 @@
 
 .tool-run-row {
   display: flex;
+  gap: 8px;
   justify-content: flex-end;
   padding: 12px 0;
   border-bottom: 1px solid #e2e4dd;
@@ -676,6 +677,7 @@
 }
 
 .primitive-toolbar > span {
+  margin-right: auto;
   color: #858a81;
   font-size: 9px;
   font-weight: 600;

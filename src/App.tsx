@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import type {
@@ -34,6 +34,7 @@ import {
   type TestRunState,
   type TestRunStateUpdate,
 } from "./lib/run";
+import { isCancelled } from "./lib/requests";
 import { isTauriRuntime } from "./lib/tauri";
 import type { TabId } from "./lib/tabs";
 import { EmptyWorkspace } from "./components/shell/EmptyWorkspace";
@@ -163,7 +164,7 @@ function App() {
   const [connections, setConnections] = useState<
     Record<string, ConnectionSnapshot>
   >({});
-  const [connectingName, setConnectingName] = useState<string | null>(null);
+  const [connectingNames, setConnectingNames] = useState<Record<string, boolean>>({});
   const [oauthRequiredNames, setOauthRequiredNames] = useState<Record<string, boolean>>({});
   const [oauthDcrFallbackInputs, setOauthDcrFallbackInputs] = useState<Record<string, Record<string, string>>>({});
   const [oauthLoginName, setOauthLoginName] = useState<string | null>(null);
@@ -209,6 +210,10 @@ function App() {
     } catch {
     }
   }, [fontScale, recentConfigs]);
+
+  // The selection may change while a server is connecting.
+  const selectedNameRef = useRef(selectedName);
+  selectedNameRef.current = selectedName;
 
   const selectedProfile =
     profiles.find((profile) => profile.name === selectedName) ?? null;
@@ -655,7 +660,7 @@ function App() {
     useDynamicRegistration = false,
   ) {
     setResolutionRequest(null);
-    setConnectingName(profile.name);
+    setConnectingNames((current) => ({ ...current, [profile.name]: true }));
     setOauthRequiredNames((current) => {
       if (!current[profile.name]) return current;
       const next = { ...current };
@@ -705,11 +710,17 @@ function App() {
         return next;
       });
       await refreshProtocolCount(profile.name);
-      setActiveTab(snapshot.tools.length > 0 ? "tools" : "overview");
+      if (selectedNameRef.current === profile.name) {
+        setActiveTab(snapshot.tools.length > 0 ? "tools" : "overview");
+      }
     } catch (error) {
-      reportConnectionError(error);
+      if (!isCancelled(error)) reportConnectionError(error);
     } finally {
-      setConnectingName(null);
+      setConnectingNames((current) => {
+        const next = { ...current };
+        delete next[profile.name];
+        return next;
+      });
     }
   }
 
@@ -834,7 +845,7 @@ function App() {
               profile={selectedProfile}
               connection={selectedConnection}
               canConnect={isTauriRuntime()}
-              connecting={connectingName === selectedProfile.name}
+              connecting={connectingNames[selectedProfile.name] === true}
               oauthRequired={oauthRequiredNames[selectedProfile.name] === true}
               oauthDynamicFallback={Boolean(oauthDcrFallbackInputs[selectedProfile.name])}
               oauthLoggingIn={oauthLoginName === selectedProfile.name}

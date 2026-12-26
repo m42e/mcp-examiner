@@ -3,6 +3,7 @@ import { ArrowDownAZ, LoaderCircle, Maximize2, Minimize2, Play, Search, WrapText
 import { invoke } from "@tauri-apps/api/core";
 import type { ToolSummary } from "../../contracts";
 import { schemaObjectInitial } from "../../lib/schema";
+import { CancelButton } from "../primitives/CancelButton";
 import { MarkdownText } from "../primitives/MarkdownText";
 import { ModeToggle } from "../primitives/ModeToggle";
 import { ResultViewer } from "../primitives/ResultViewer";
@@ -273,6 +274,7 @@ export function ToolsPanel({
             )}
             {isRunning ? "Running" : "Run tool"}
           </button>
+          {isRunning && <CancelButton serverName={serverName} />}
         </div>
 
         {(result !== null || error) && (

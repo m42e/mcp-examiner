@@ -3,6 +3,7 @@ import { Braces, FolderOpen, LoaderCircle } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import type { ResourceSummary, ResourceTemplateSummary } from "../../contracts";
 import { getMcpAppResource, McpAppPreview } from "./McpAppPreview";
+import { CancelButton } from "../primitives/CancelButton";
 import { ResultViewer } from "../primitives/ResultViewer";
 
 export function ResourcesPanel({
@@ -150,6 +151,7 @@ export function ResourcesPanel({
           <span>
             {selectedResource?.mimeType ?? selectedTemplate?.mimeType ?? "Unknown MIME"}
           </span>
+          {isReading && <CancelButton serverName={serverName} />}
           <button
             className="primary-button"
             type="button"

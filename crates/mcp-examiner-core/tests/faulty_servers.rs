@@ -1,0 +1,240 @@
+//! Checks that a misbehaving server cannot block the rest of the app.
+
+use std::{
+    collections::BTreeMap,
+    future::Future,
+    path::PathBuf,
+    process::Stdio,
+    time::{Duration, Instant},
+};
+
+use mcp_examiner_core::{
+    ConfigSourceKind, FORMAT_VERSION, ProfileSource, ProtocolSelection, ResolutionContext,
+    RunStatus, ServerProfile, SessionManager, TransportConfig, parse_test_set,
+    protocol::ProtocolError, run_test_set,
+};
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    process::{Child, Command},
+    time::{sleep, timeout},
+};
+
+fn fixture() -> String {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/servers/faulty.mjs")
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn profile(name: &str, transport: TransportConfig, timeout_ms: Option<u64>) -> ServerProfile {
+    ServerProfile {
+        format_version: FORMAT_VERSION,
+        name: name.to_owned(),
+        transport,
+        protocol: ProtocolSelection::Exact {
+            version: "2025-11-25".to_owned(),
+        },
+        source: ProfileSource {
+            kind: ConfigSourceKind::Generic,
+            path: None,
+            scope: None,
+        },
+        timeout_ms,
+        trusted: true,
+    }
+}
+
+fn stdio(name: &str, timeout_ms: Option<u64>, env: &[(&str, &str)]) -> ServerProfile {
+    let transport = TransportConfig::Stdio {
+        command: "node".to_owned(),
+        args: vec![fixture(), "stdio".to_owned()],
+        cwd: None,
+        env: env
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), json!(value)))
+            .collect(),
+        env_file: None,
+    };
+    profile(name, transport, timeout_ms)
+}
+
+async fn http(name: &str, timeout_ms: Option<u64>) -> (ServerProfile, Child) {
+    let mut server = Command::new("node")
+        .args([fixture(), "http".to_owned()])
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let port = BufReader::new(server.stdout.take().unwrap())
+        .lines()
+        .next_line()
+        .await
+        .unwrap()
+        .unwrap();
+    let transport = TransportConfig::Http {
+        url: format!("http://127.0.0.1:{port}/mcp"),
+        headers: BTreeMap::new(),
+        oauth: None,
+    };
+    (profile(name, transport, timeout_ms), server)
+}
+
+/// Fails instead of hanging when something blocks.
+async fn promptly<T>(future: impl Future<Output = T>) -> T {
+    timeout(Duration::from_secs(3), future)
+        .await
+        .expect("the operation was blocked")
+}
+
+async fn call(manager: &SessionManager, server: &str, tool: &str) -> Result<Value, ProtocolError> {
+    manager.call_tool(server, tool, json!({})).await
+}
+
+fn text(result: &Value) -> &str {
+    result["content"][0]["text"].as_str().unwrap()
+}
+
+/// Cancels a hanging call and checks that nothing else was blocked by it.
+async fn hanging_call_can_be_cancelled(profile: ServerProfile) {
+    let manager = SessionManager::default();
+    manager.connect(&profile).await.unwrap();
+    manager.connect(&stdio("other", None, &[])).await.unwrap();
+
+    let (hanging, ()) = promptly(async {
+        tokio::join!(call(&manager, &profile.name, "hang"), async {
+            sleep(Duration::from_millis(200)).await;
+            assert_eq!(text(&call(&manager, "other", "echo").await.unwrap()), "ok");
+            assert_eq!(manager.events(&profile.name).await.len(), 2);
+            assert!(manager.cancel(&profile.name));
+        })
+    })
+    .await;
+    assert!(matches!(hanging, Err(ProtocolError::Cancelled)));
+
+    // The session stays usable, and the server was told about the cancellation.
+    let cancelled = promptly(call(&manager, &profile.name, "cancelled")).await;
+    assert_eq!(text(&cancelled.unwrap()), "1");
+    assert!(!manager.cancel(&profile.name));
+    promptly(manager.disconnect(&profile.name)).await.unwrap();
+}
+
+#[tokio::test]
+async fn cancels_hanging_stdio_calls() {
+    hanging_call_can_be_cancelled(stdio("stdio", None, &[])).await;
+}
+
+#[tokio::test]
+async fn cancels_hanging_http_calls() {
+    let (profile, _server) = http("http", None).await;
+    hanging_call_can_be_cancelled(profile).await;
+}
+
+/// Disconnects while a call hangs.
+async fn hanging_call_does_not_block_disconnect(profile: ServerProfile) {
+    let manager = SessionManager::default();
+    manager.connect(&profile).await.unwrap();
+    let (hanging, disconnected) = promptly(async {
+        tokio::join!(call(&manager, &profile.name, "hang"), async {
+            sleep(Duration::from_millis(200)).await;
+            manager.disconnect(&profile.name).await
+        })
+    })
+    .await;
+    assert!(matches!(hanging, Err(ProtocolError::Closed)), "{hanging:?}");
+    disconnected.unwrap();
+}
+
+#[tokio::test]
+async fn disconnects_during_hanging_stdio_calls() {
+    hanging_call_does_not_block_disconnect(stdio("stdio", None, &[])).await;
+}
+
+#[tokio::test]
+async fn disconnects_during_hanging_http_calls() {
+    let (profile, _server) = http("http", None).await;
+    hanging_call_does_not_block_disconnect(profile).await;
+}
+
+/// Applies the profile timeout to calls and keeps the session usable.
+async fn hanging_call_times_out(profile: ServerProfile) {
+    let manager = SessionManager::default();
+    manager.connect(&profile).await.unwrap();
+    let hanging = promptly(call(&manager, &profile.name, "hang")).await;
+    assert!(
+        matches!(hanging, Err(ProtocolError::RequestTimeout(500))),
+        "{hanging:?}"
+    );
+    let echo = promptly(call(&manager, &profile.name, "echo")).await;
+    assert_eq!(text(&echo.unwrap()), "ok");
+}
+
+#[tokio::test]
+async fn times_out_hanging_stdio_calls() {
+    hanging_call_times_out(stdio("stdio", Some(500), &[])).await;
+}
+
+#[tokio::test]
+async fn times_out_hanging_http_calls() {
+    let (profile, _server) = http("http", Some(500)).await;
+    hanging_call_times_out(profile).await;
+}
+
+#[tokio::test]
+async fn progress_extends_the_timeout() {
+    let manager = SessionManager::default();
+    let profile = stdio("progress", Some(500), &[]);
+    manager.connect(&profile).await.unwrap();
+    let started = Instant::now();
+    let result = promptly(call(&manager, "progress", "slow-progress")).await;
+    assert_eq!(text(&result.unwrap()), "done");
+    assert!(started.elapsed() > Duration::from_millis(500));
+}
+
+#[tokio::test]
+async fn hanging_discovery_is_reported_and_can_be_cancelled() {
+    let manager = SessionManager::default();
+    let snapshot = promptly(manager.connect(&stdio("list", Some(500), &[("HANG_LIST", "1")])))
+        .await
+        .unwrap();
+    assert!(snapshot.discovery_errors["tools"].contains("500 ms"));
+
+    let endless = stdio("endless", None, &[("HANG_LIST", "1")]);
+    let (connected, ()) = promptly(async {
+        tokio::join!(manager.connect(&endless), async {
+            sleep(Duration::from_millis(300)).await;
+            assert!(manager.cancel("endless"));
+        })
+    })
+    .await;
+    assert!(matches!(connected, Err(ProtocolError::Cancelled)));
+}
+
+#[tokio::test]
+async fn cancelling_a_test_run_skips_the_remaining_calls() {
+    let test_set = parse_test_set(
+        "name: run\ncalls:\n  - { type: callTool, name: echo }\n  - { type: callTool, name: hang }\n  - { type: callTool, name: echo }\n",
+    )
+    .unwrap();
+    let manager = SessionManager::default();
+    let profile = stdio("run", None, &[]);
+    let context = ResolutionContext::from_process();
+    let (result, ()) = promptly(async {
+        tokio::join!(
+            run_test_set(&manager, &profile, &context, &test_set),
+            async {
+                // The hanging call is the third event after connect and echo.
+                while manager.events("run").await.len() < 4 {
+                    sleep(Duration::from_millis(20)).await;
+                }
+                assert!(manager.cancel("run"));
+            }
+        )
+    })
+    .await;
+    assert_eq!(result.status, RunStatus::Error);
+    assert_eq!((result.summary.passed, result.summary.errors), (1, 2));
+    assert_eq!(result.calls[1].error.as_deref(), Some("cancelled"));
+    assert!(result.calls[2].error.as_ref().unwrap().contains("not run"));
+    assert!(result.shutdown_error.is_none());
+}

@@ -1,0 +1,71 @@
+// A server that misbehaves on request. Usage:
+//   node faulty.mjs stdio
+//   node faulty.mjs http   (prints its port)
+import http from "node:http";
+import readline from "node:readline";
+
+const tools = ["echo", "hang", "slow-progress", "cancelled"].map((name) => ({
+  name,
+  inputSchema: { type: "object", properties: {} },
+}));
+const cancelled = [];
+
+// Calls `send` with every message that answers `message`.
+function handle(message, send) {
+  const { id, method, params } = message;
+  const reply = (result) => send({ jsonrpc: "2.0", id, result });
+  const text = (value) => reply({ content: [{ type: "text", text: value }], isError: false });
+  if (method === "notifications/cancelled") cancelled.push(params.requestId);
+  if (id === undefined) return;
+  if (method === "initialize") {
+    reply({
+      protocolVersion: "2025-11-25",
+      capabilities: { tools: {} },
+      serverInfo: { name: "faulty", version: "1.0.0" },
+    });
+  } else if (method === "tools/list") {
+    if (process.env.HANG_LIST) return;
+    reply({ tools });
+  } else if (method === "tools/call" && params.name === "echo") {
+    text("ok");
+  } else if (method === "tools/call" && params.name === "cancelled") {
+    text(String(cancelled.length));
+  } else if (method === "tools/call" && params.name === "slow-progress") {
+    const progressToken = params._meta?.progressToken;
+    let progress = 0;
+    const timer = setInterval(() => {
+      progress += 1;
+      if (progress < 6) {
+        send({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken, progress } });
+      } else {
+        clearInterval(timer);
+        text("done");
+      }
+    }, 150);
+  } else if (method === "tools/call") {
+    // "hang" never answers.
+  } else {
+    send({ jsonrpc: "2.0", id, error: { code: -32601, message: `Unknown method: ${method}` } });
+  }
+}
+
+if (process.argv[2] === "http") {
+  const server = http.createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => (body += chunk));
+    request.on("end", () => {
+      if (request.method !== "POST") return response.writeHead(405).end();
+      const message = JSON.parse(body);
+      handle(message, (answer) => {
+        response.writeHead(200, { "Content-Type": "application/json", "Mcp-Session-Id": "faulty" });
+        response.end(JSON.stringify(answer));
+      });
+      if (message.id === undefined) response.writeHead(202).end();
+    });
+  });
+  server.listen(0, "127.0.0.1", () => console.log(server.address().port));
+} else {
+  readline.createInterface({ input: process.stdin }).on("line", (line) => {
+    handle(JSON.parse(line), (answer) => process.stdout.write(`${JSON.stringify(answer)}\n`));
+  });
+}

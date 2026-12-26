@@ -5,6 +5,7 @@ pub mod oauth;
 pub mod protocol;
 pub mod redaction;
 pub mod report;
+pub mod requests;
 pub mod resolution;
 pub mod runner;
 pub mod suite;

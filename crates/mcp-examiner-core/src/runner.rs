@@ -176,6 +176,8 @@ where
             .collect(),
     });
 
+    // Covers the whole run, so cancelling between two calls works as well.
+    let operation = sessions.begin_operation(&profile.name);
     match sessions
         .connect_with_context_and_oauth_store(profile, context, oauth_store)
         .await
@@ -210,7 +212,11 @@ where
         let definition = serde_json::from_value(redactor.redact_json(&definition_value))
             .unwrap_or_else(|_| call.clone());
         let call_started = Instant::now();
-        let response = execute_call(sessions, &profile.name, call).await;
+        let response = if operation.is_cancelled() {
+            Err("not run because the test run was cancelled".to_owned())
+        } else {
+            execute_call(sessions, &profile.name, call).await
+        };
         let call_result = match response {
             Ok(response) => {
                 let response = redactor.redact_json(&response);
@@ -255,6 +261,8 @@ where
         });
         result.calls.push(call_result);
     }
+
+    drop(operation);
 
     if let Err(error) = sessions.disconnect(&profile.name).await {
         result.shutdown_error = Some(redactor.redact_text(&error.to_string()));

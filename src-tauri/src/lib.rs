@@ -393,6 +393,12 @@ async fn disconnect_server(
         .map_err(|error| error.to_string())
 }
 
+/// Cancels the connection attempt, requests, or test run of a server.
+#[tauri::command]
+fn cancel_requests(request: DisconnectRequest, sessions: State<'_, SessionManager>) -> bool {
+    sessions.cancel(&request.server_name)
+}
+
 #[tauri::command]
 async fn session_events(
     request: DisconnectRequest,
@@ -466,6 +472,7 @@ pub fn run() {
             oauth_cancel,
             call_tool,
             disconnect_server,
+            cancel_requests,
             session_events,
             http_observations,
             read_resource,

@@ -21,3 +21,4 @@ serde_yaml.workspace = true
 sse-stream.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true

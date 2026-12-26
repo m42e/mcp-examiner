@@ -3,6 +3,7 @@ import { FileCode2, LoaderCircle, Play } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import type { PromptSummary } from "../../contracts";
 import { promptArgumentValue, promptSchema } from "../../lib/testgen";
+import { CancelButton } from "../primitives/CancelButton";
 import { ModeToggle } from "../primitives/ModeToggle";
 import { ResultViewer } from "../primitives/ResultViewer";
 import { SchemaForm } from "../primitives/SchemaForm";
@@ -140,6 +141,7 @@ export function PromptsPanel({
         </section>
         <div className="primitive-toolbar">
           <span>{selectedPrompt.arguments?.length ?? 0} arguments</span>
+          {isLoading && <CancelButton serverName={serverName} />}
           <button
             className="primary-button"
             type="button"

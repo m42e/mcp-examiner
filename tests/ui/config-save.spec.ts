@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { httpProfile, mockBackend, openRecent } from "./backend";
 
 type SaveRequest = {
   path: string;
@@ -7,62 +8,28 @@ type SaveRequest = {
   inputs: { id: string }[];
 };
 
-type Scope = string | null;
-
-async function mockBackend(page: Page) {
+async function mockConfigFiles(page: Page) {
   const saves: SaveRequest[] = [];
-  await page.exposeFunction("recordSave", (request: SaveRequest) => void saves.push(request));
-  await page.addInitScript(() => {
-    localStorage.setItem(
-      "mcp-examiner.recent-configs",
-      JSON.stringify([{ path: "/tmp/a.json" }, { path: "/tmp/b.json" }]),
-    );
-    const profile = (name: string, scope: Scope = null) => ({
-      formatVersion: 1,
-      name,
-      transport: { type: "http", url: `https://${name}.test/\${input:region}`, headers: {}, oauth: null },
-      protocol: { mode: "auto", legacyVersion: "2025-11-25" },
-      source: { kind: "claude", path: null, scope },
-      timeoutMs: null,
-      trusted: false,
-    });
-    const files: Record<string, unknown[]> = {
-      "/tmp/a.json": [profile("a-one"), profile("a-two", "/project")],
-      "/tmp/b.json": [profile("b-one")],
-    };
-    (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
-      transformCallback: () => 1,
-      unregisterCallback: () => undefined,
-      runCallback: () => undefined,
-      invoke: async (command: string, args: Record<string, unknown>) => {
-        if (command === "read_document") return args.path;
-        if (command === "import_config_preview") {
-          return {
-            formatVersion: 1,
-            sourceKind: "claude",
-            diagnostics: [],
-            inputs: [{ id: "region", kind: "prompt", description: "Region", secret: false, defaultValue: null, options: [] }],
-            profiles: files[args.content as string] ?? [profile("pasted")],
-          };
-        }
-        if (command === "save_server_config") {
-          await (window as unknown as { recordSave: (request: unknown) => Promise<void> }).recordSave(args.request);
-          return "saved";
-        }
-        if (command === "plugin:dialog|open") return "/tmp/b.json";
-        if (command === "plugin:dialog|save") return "/tmp/new.json";
-        if (command === "list_secrets" || command === "list_oauth_credentials") return [];
-        throw new Error(`Unexpected command: ${command}`);
+  const region = { id: "region", kind: "prompt", description: "Region", secret: false, defaultValue: null, options: [] };
+  const url = (name: string) => `https://${name}.test/\${input:region}`;
+  await mockBackend(page, {
+    configs: {
+      "/tmp/a.json": {
+        profiles: [httpProfile("a-one", url("a-one")), httpProfile("a-two", url("a-two"), "/project")],
+        inputs: [region],
       },
-    };
+      "/tmp/b.json": { profiles: [httpProfile("b-one", url("b-one"))], inputs: [region] },
+    },
+    commands: {
+      save_server_config: ({ request }) => {
+        saves.push(request as SaveRequest);
+        return "saved";
+      },
+      "plugin:dialog|open": () => "/tmp/b.json",
+      "plugin:dialog|save": () => "/tmp/new.json",
+    },
   });
-  await page.goto("/");
   return saves;
-}
-
-async function openRecent(page: Page, name: string) {
-  await page.getByRole("button", { name: "Load configuration" }).click();
-  await page.getByRole("menuitem", { name: new RegExp(name) }).click();
 }
 
 async function editServer(page: Page, name: string, field: string, value: string) {
@@ -75,10 +42,10 @@ async function editServer(page: Page, name: string, field: string, value: string
 }
 
 test("saves only changed servers, each to the file it came from", async ({ page }) => {
-  const saves = await mockBackend(page);
+  const saves = await mockConfigFiles(page);
   const saveButton = page.getByRole("button", { name: "Save MCP configuration", exact: true });
 
-  await openRecent(page, "a\\.json");
+  await openRecent(page, "a.json");
   await expect(page.locator(".server-row")).toHaveCount(2);
   await expect(saveButton).not.toHaveClass(/rail-save-button-dirty/);
   await saveButton.click();
@@ -86,7 +53,7 @@ test("saves only changed servers, each to the file it came from", async ({ page 
   expect(saves).toEqual([]);
 
   await editServer(page, "a-two", "URL", "https://edited.test/mcp");
-  await openRecent(page, "b\\.json");
+  await openRecent(page, "b.json");
   await expect(page.locator(".server-row")).toHaveCount(3);
   await expect(saveButton).toHaveClass(/rail-save-button-dirty/);
   await editServer(page, "b-one", "Name", "b-renamed");
@@ -120,8 +87,8 @@ test("saves only changed servers, each to the file it came from", async ({ page 
 });
 
 test("saves all servers to the file chosen with save as", async ({ page }) => {
-  const saves = await mockBackend(page);
-  await openRecent(page, "a\\.json");
+  const saves = await mockConfigFiles(page);
+  await openRecent(page, "a.json");
   await page.getByRole("button", { name: "Save MCP configuration options" }).click();
   await page.getByRole("menuitem", { name: "Save as..." }).click();
   await expect.poll(() => saves.length).toBe(1);
@@ -133,8 +100,8 @@ test("saves all servers to the file chosen with save as", async ({ page }) => {
 });
 
 test("does not retarget saving when an import is cancelled, and previews edited JSON again", async ({ page }) => {
-  const saves = await mockBackend(page);
-  await openRecent(page, "a\\.json");
+  const saves = await mockConfigFiles(page);
+  await openRecent(page, "a.json");
   await page.getByRole("button", { name: "Paste MCP JSON" }).click();
   const dialog = page.getByRole("dialog", { name: "Import servers" });
   await dialog.getByRole("button", { name: "Open" }).click();
