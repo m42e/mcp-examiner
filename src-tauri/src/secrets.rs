@@ -83,6 +83,20 @@ pub(crate) struct OAuthKeychainStore {
 }
 
 impl OAuthKeychainStore {
+    /// Port for the login callback. A dynamically registered client may only
+    /// be used with the address it was registered with, so this stays the same
+    /// for as long as the stored client is used.
+    pub(crate) fn callback_port(&self) -> u16 {
+        const FIRST_DYNAMIC_PORT: u16 = 49152;
+        let hash = self
+            .server_name
+            .strip_prefix("oauth-")
+            .and_then(|hash| hash.get(..4))
+            .and_then(|digits| u16::from_str_radix(digits, 16).ok())
+            .unwrap_or_default();
+        FIRST_DYNAMIC_PORT + hash % (u16::MAX - FIRST_DYNAMIC_PORT)
+    }
+
     fn entry(&self) -> Result<Entry, String> {
         Entry::new(OAUTH_KEYCHAIN_SERVICE, &self.server_name).map_err(|error| error.to_string())
     }

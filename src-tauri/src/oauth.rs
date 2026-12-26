@@ -72,8 +72,8 @@ pub async fn login(
     mut cancellation: watch::Receiver<bool>,
     use_dynamic_registration: bool,
 ) -> Result<(), ErrorReport> {
-    let callback_port = configured_callback_port(&profile)?;
-    let listener = TcpListener::bind(("127.0.0.1", callback_port.unwrap_or(0)))
+    let store = Arc::new(secrets::oauth_store(&profile)?);
+    let listener = bind_callback(configured_callback_port(&profile)?, store.callback_port())
         .await
         .map_err(|error| format!("Could not start the OAuth callback listener: {error}"))?;
     let port = listener
@@ -81,7 +81,6 @@ pub async fn login(
         .map_err(|error| format!("Could not determine the OAuth callback port: {error}"))?
         .port();
     let redirect_uri = format!("http://127.0.0.1:{port}{CALLBACK_PATH}");
-    let store = Arc::new(secrets::oauth_store(&profile)?);
     let preference = if use_dynamic_registration {
         OAuthRegistrationPreference::DynamicClientRegistration
     } else {
@@ -157,6 +156,17 @@ async fn wait_for_cancellation(cancellation: &mut watch::Receiver<bool>) {
         if cancellation.changed().await.is_err() {
             return;
         }
+    }
+}
+
+/// Listens on the configured port, or on the preferred one if it is free.
+async fn bind_callback(configured: Option<u16>, preferred: u16) -> std::io::Result<TcpListener> {
+    if let Some(port) = configured {
+        return TcpListener::bind(("127.0.0.1", port)).await;
+    }
+    match TcpListener::bind(("127.0.0.1", preferred)).await {
+        Ok(listener) => Ok(listener),
+        Err(_) => TcpListener::bind(("127.0.0.1", 0)).await,
     }
 }
 
@@ -261,6 +271,20 @@ async fn write_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uses_another_callback_port_only_when_none_is_configured() {
+        tauri::async_runtime::block_on(async {
+            let taken = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let port = taken.local_addr().unwrap().port();
+            let other = bind_callback(None, port).await.unwrap();
+            assert_ne!(other.local_addr().unwrap().port(), port);
+            assert!(bind_callback(Some(port), 0).await.is_err());
+            drop(taken);
+            let preferred = bind_callback(None, port).await.unwrap();
+            assert_eq!(preferred.local_addr().unwrap().port(), port);
+        });
+    }
 
     #[test]
     fn shows_why_a_login_was_denied() {
