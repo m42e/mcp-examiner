@@ -185,7 +185,7 @@ export function Overview({
       {isUnsupported(profile.transport.type) && (
         <ProblemBanner
           title={`${transportLabel(profile.transport)} is not supported yet`}
-          message="This server cannot be connected. Use Streamable HTTP if the server supports it."
+          message="This server cannot be connected. Use Streamable HTTP or HTTP + SSE if the server supports it."
         />
       )}
       {connectionError && <ProblemBanner title="Could not connect" message={connectionError} />}
@@ -233,7 +233,10 @@ export function Overview({
             <dl className="definition-grid">
               <div className="definition-wide">
                 <dt>Transport</dt>
-                <dd>{transportLabel(profile.transport)}</dd>
+                <dd>
+                  {transportLabel(profile.transport)}
+                  {profile.transport.type === "auto" && connection && ` (${connection.transport === "sse" ? "HTTP + SSE" : "Streamable HTTP"})`}
+                </dd>
               </div>
               <div className="definition-wide">
                 <dt>Endpoint</dt>

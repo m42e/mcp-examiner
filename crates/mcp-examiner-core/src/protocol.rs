@@ -18,7 +18,7 @@ use rmcp::{
     },
     transport::{
         AuthClient, StreamableHttpClientTransport,
-        streamable_http_client::StreamableHttpClientTransportConfig,
+        streamable_http_client::{StreamableHttpClient, StreamableHttpClientTransportConfig},
     },
 };
 use serde::{Deserialize, Serialize};
@@ -36,6 +36,7 @@ use crate::{
     process::{ProcessExit, ServerProcess},
     requests::{HttpRequestControl, Operation, Operations, RequestChannel, UserRequest},
     resolve_profile,
+    sse::SseTransport,
 };
 
 /// Limit for the handshake and for each discovery list without a configured
@@ -45,6 +46,9 @@ const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 /// How long rmcp waits for `server/discover` before it tries `initialize`.
 const AUTO_DISCOVER_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long to wait for the event stream of a server that may use HTTP + SSE.
+/// The server already answered another request, so it is running.
+const SSE_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// A closed connection is noticed slightly before the end of the process.
 const EXIT_DETECTION_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_CONSOLE_LINES: usize = 2000;
@@ -97,6 +101,12 @@ pub enum ProtocolError {
     AutoFallback {
         discover: Box<ProtocolError>,
         legacy: Box<ProtocolError>,
+    },
+    /// Neither Streamable HTTP nor the older HTTP + SSE worked.
+    #[error("{http}")]
+    TransportFallback {
+        http: Box<ProtocolError>,
+        sse: Box<ProtocolError>,
     },
     #[error("The server returned error {code}: {message}")]
     Server {
@@ -164,6 +174,9 @@ impl TryFrom<Tool> for ToolSummary {
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionSnapshot {
     pub server_name: String,
+    /// The transport in use: `stdio`, `http`, or `sse`.
+    #[serde(default)]
+    pub transport: String,
     pub protocol_version: String,
     pub authorization: Option<OAuthSnapshot>,
     pub server_info: Option<Value>,
@@ -463,7 +476,9 @@ impl SessionManager {
         let request_timeout = configured_timeout.unwrap_or(DEFAULT_REQUEST_TIMEOUT);
 
         let (_, _, expected_version) = protocol_setup(&profile.protocol)?;
-        let (session, transport_recorder, http_control, process) = match &profile.transport {
+        let (session, transport, transport_recorder, http_control, process) = match &profile
+            .transport
+        {
             TransportConfig::Stdio {
                 command,
                 args,
@@ -520,17 +535,21 @@ impl SessionManager {
                     Ok(session) => session,
                     Err(error) => return Err(log.explain(error, Some(&process.exit())).await),
                 };
-                (session, None, None, Some(process))
+                (session, "stdio", None, None, Some(process))
             }
             TransportConfig::Http { url, headers, .. }
+            | TransportConfig::Sse { url, headers, .. }
             | TransportConfig::Auto { url, headers, .. } => {
                 // The recorder stays registered when connecting fails so that
                 // the traffic can be inspected.
                 let recorder = self
                     .oauth_transport_recorder(&profile.name, redactor.clone())
                     .await;
-                let connect = |protocol: ProtocolSelection| {
-                    open_http_session(
+                // Boxed because the attempts together would overflow the stack
+                // of a worker thread.
+                let connect = |protocol: ProtocolSelection, transport: HttpTransport| {
+                    Box::pin(open_http_session(
+                        transport,
                         &profile,
                         url,
                         headers,
@@ -539,32 +558,78 @@ impl SessionManager {
                         recorder.clone(),
                         connect_timeout,
                         request_timeout,
-                    )
+                    ))
                 };
-                let (session, control) = match connect(profile.protocol.clone()).await {
-                    Ok(connected) => connected,
-                    Err(ProtocolError::OAuthAuthorizationRequired) => {
-                        return Err(login_or_rejection(&profile, headers));
-                    }
-                    Err(discover_error) => {
-                        let ProtocolSelection::Auto { legacy_version } = &profile.protocol else {
-                            return Err(discover_error);
-                        };
-                        let fallback = ProtocolSelection::Legacy {
+                let connect_sse = |endpoint_timeout: Duration| {
+                    // The servers are older than `server/discover`.
+                    let protocol = match &profile.protocol {
+                        ProtocolSelection::Auto { legacy_version } => ProtocolSelection::Legacy {
                             version: legacy_version.clone(),
-                        };
-                        connect(fallback).await.map_err(|error| match error {
-                            ProtocolError::OAuthAuthorizationRequired => {
-                                login_or_rejection(&profile, headers)
+                        },
+                        protocol => protocol.clone(),
+                    };
+                    connect(protocol, HttpTransport::Sse { endpoint_timeout })
+                };
+                let connect_streamable = async || {
+                    let discover_error =
+                        match connect(profile.protocol.clone(), HttpTransport::Streamable).await {
+                            Err(error)
+                                if !matches!(error, ProtocolError::OAuthAuthorizationRequired) =>
+                            {
+                                error
                             }
+                            result => return result,
+                        };
+                    let ProtocolSelection::Auto { legacy_version } = &profile.protocol else {
+                        return Err(discover_error);
+                    };
+                    let fallback = ProtocolSelection::Legacy {
+                        version: legacy_version.clone(),
+                    };
+                    connect(fallback, HttpTransport::Streamable).await.map_err(
+                        |error| match error {
+                            ProtocolError::OAuthAuthorizationRequired => error,
                             legacy_error => ProtocolError::AutoFallback {
                                 discover: Box::new(discover_error),
                                 legacy: Box::new(legacy_error),
                             },
-                        })?
-                    }
+                        },
+                    )
                 };
-                (session, Some(recorder), Some(control), None)
+                let connected = match &profile.transport {
+                    TransportConfig::Sse { .. } => {
+                        connect_sse(connect_timeout).await.map(|it| (it, "sse"))
+                    }
+                    TransportConfig::Auto { .. } => match connect_streamable().await {
+                        Err(http_error)
+                            if !is_modern(&profile.protocol)?
+                                && recorder.rejects_streamable_http() =>
+                        {
+                            let requests = recorder.request_count();
+                            connect_sse(SSE_PROBE_TIMEOUT.min(connect_timeout))
+                                .await
+                                .map(|it| (it, "sse"))
+                                .map_err(|error| match error {
+                                    ProtocolError::OAuthAuthorizationRequired => error,
+                                    // The server does use HTTP + SSE.
+                                    error if recorder.opened_event_stream(requests) => error,
+                                    sse_error => ProtocolError::TransportFallback {
+                                        http: Box::new(http_error),
+                                        sse: Box::new(sse_error),
+                                    },
+                                })
+                        }
+                        result => result.map(|it| (it, "http")),
+                    },
+                    _ => connect_streamable().await.map(|it| (it, "http")),
+                };
+                let ((session, control), transport) = connected.map_err(|error| match error {
+                    ProtocolError::OAuthAuthorizationRequired => {
+                        login_or_rejection(&profile, headers)
+                    }
+                    error => error,
+                })?;
+                (session, transport, Some(recorder), Some(control), None)
             }
             other => {
                 return Err(ProtocolError::UnsupportedTransport(
@@ -670,6 +735,7 @@ impl SessionManager {
 
         let snapshot = ConnectionSnapshot {
             server_name: profile.name.clone(),
+            transport: transport.to_owned(),
             protocol_version: peer_info.protocol_version.to_string(),
             authorization,
             server_info: peer_info
@@ -690,6 +756,7 @@ impl SessionManager {
             ProtocolEventDirection::Internal,
             "session/connect",
             &serde_json::json!({
+                "transport": snapshot.transport,
                 "protocolVersion": snapshot.protocol_version,
                 "tools": snapshot.tools.len(),
                 "resources": snapshot.resources.len(),
@@ -910,9 +977,19 @@ impl SessionManager {
     }
 }
 
-/// Connects to an HTTP server with one protocol selection.
+#[derive(Clone, Copy)]
+enum HttpTransport {
+    Streamable,
+    /// The older transport with a separate event stream.
+    Sse {
+        endpoint_timeout: Duration,
+    },
+}
+
+/// Connects to an HTTP server with one transport and protocol selection.
 #[allow(clippy::too_many_arguments)]
 async fn open_http_session(
+    transport: HttpTransport,
     profile: &ServerProfile,
     url: &str,
     headers: &BTreeMap<String, String>,
@@ -928,33 +1005,58 @@ async fn open_http_session(
     let session = await_connection(
         async {
             let (client_info, lifecycle, _) = protocol_setup(&protocol)?;
-            let config = StreamableHttpClientTransportConfig::with_uri(url.to_owned())
-                .custom_headers(parse_headers(headers)?);
-            let client = ObservableHttpClient::new(recorder.clone(), control.clone());
+            let headers = parse_headers(headers)?;
+            let mut client = ObservableHttpClient::new(recorder.clone(), control.clone());
+            if matches!(transport, HttpTransport::Sse { .. }) {
+                client = client.with_answers_on_stream();
+            }
             match authorization_manager(profile, oauth_store, Some(recorder)).await? {
                 Some(mut manager) => {
                     manager
                         .initialize_from_store()
                         .await
                         .map_err(|error| ProtocolError::OAuth(error.to_string()))?;
-                    let transport = StreamableHttpClientTransport::with_client(
-                        AuthClient::new(client, manager),
-                        config,
-                    );
-                    client_info.serve_with_lifecycle(transport, lifecycle).await
+                    let client = AuthClient::new(client, manager);
+                    serve_http(client, transport, url, headers, client_info, lifecycle).await
                 }
-                None => {
-                    let transport = StreamableHttpClientTransport::with_client(client, config);
-                    client_info.serve_with_lifecycle(transport, lifecycle).await
-                }
+                None => serve_http(client, transport, url, headers, client_info, lifecycle).await,
             }
-            .map_err(ProtocolError::from)
         },
         connect_timeout,
     )
     .await?;
     abort_on_drop.disarm();
     Ok((session, control))
+}
+
+async fn serve_http<C>(
+    client: C,
+    transport: HttpTransport,
+    url: &str,
+    headers: HashMap<HeaderName, HeaderValue>,
+    client_info: ClientInfo,
+    lifecycle: ClientLifecycleMode,
+) -> Result<LiveSession, ProtocolError>
+where
+    C: StreamableHttpClient<Error = reqwest::Error> + Sync,
+{
+    match transport {
+        HttpTransport::Streamable => {
+            let config = StreamableHttpClientTransportConfig::with_uri(url.to_owned())
+                .custom_headers(headers);
+            let transport = StreamableHttpClientTransport::with_client(client, config);
+            client_info.serve_with_lifecycle(transport, lifecycle).await
+        }
+        HttpTransport::Sse { endpoint_timeout } => {
+            let transport = timeout(endpoint_timeout, SseTransport::open(client, url, headers))
+                .await
+                .map_err(
+                    |_| ProtocolError::ConnectTimeout(endpoint_timeout.as_millis() as u64),
+                )??;
+            client_info.serve_with_lifecycle(transport, lifecycle).await
+        }
+    }
+    .map_err(ProtocolError::from)
 }
 
 struct AbortOnDrop(Option<HttpRequestControl>);
@@ -1061,6 +1163,12 @@ fn protocol_setup(
             ))
         }
     }
+}
+
+/// Whether only a protocol version is accepted that HTTP + SSE cannot offer.
+fn is_modern(selection: &ProtocolSelection) -> Result<bool, ProtocolError> {
+    let (_, lifecycle, _) = protocol_setup(selection)?;
+    Ok(matches!(lifecycle, ClientLifecycleMode::Discover { .. }))
 }
 
 async fn await_connection(

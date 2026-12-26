@@ -55,7 +55,7 @@ export function transportLabel(transport: TransportConfig) {
 
 /** Such servers can be imported, edited, and saved, but not connected. */
 export function isUnsupported(type: TransportConfig["type"]) {
-  return type === "sse" || type === "websocket";
+  return type === "websocket";
 }
 
 export function endpointLabel(transport: TransportConfig) {

@@ -10,6 +10,7 @@ pub mod report;
 pub mod requests;
 pub mod resolution;
 pub mod runner;
+mod sse;
 pub mod suite;
 pub mod transport;
 

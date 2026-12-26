@@ -14,7 +14,7 @@ MCP Examiner is a Cargo workspace containing a shared Rust engine, a headless CL
 | `tests/ui` | Playwright coverage for layout, import, editor, OAuth states, and the main workbench. |
 | `docs/` | User documentation and the schema/test-set reference. |
 
-The Rust engine uses the official `rmcp` client for standard I/O and Streamable HTTP sessions. Tauri exposes narrow commands to the UI; the frontend does not own transport or credential logic.
+The Rust engine uses the official `rmcp` client for standard I/O and Streamable HTTP sessions. The older HTTP + SSE transport, which `rmcp` no longer contains, is implemented in `sse.rs` on top of the same HTTP client. Tauri exposes narrow commands to the UI; the frontend does not own transport or credential logic.
 
 ## Data flow
 

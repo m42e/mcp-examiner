@@ -1,6 +1,7 @@
 // A server that misbehaves on request. Usage:
 //   node faulty.mjs stdio
 //   node faulty.mjs http   (prints its port)
+//   node faulty.mjs sse    (the older HTTP + SSE at /sse, prints its port)
 import http from "node:http";
 import readline from "node:readline";
 
@@ -74,6 +75,30 @@ if (process.argv[2] === "http") {
         response.end(JSON.stringify(answer));
       });
       if (message.id === undefined) response.writeHead(202).end();
+    });
+  });
+  server.listen(0, "127.0.0.1", () => console.log(server.address().port));
+} else if (process.argv[2] === "sse") {
+  let events;
+  const server = http.createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => (body += chunk));
+    request.on("end", () => {
+      const { pathname } = new URL(request.url, "http://localhost");
+      if (pathname === "/sse" && request.method === "GET") {
+        events = response.writeHead(200, { "Content-Type": "text/event-stream" });
+        events.write(": welcome\n\n");
+        if (process.env.ENDPOINT !== "") {
+          events.write(`event: endpoint\ndata: ${process.env.ENDPOINT ?? "/message?session=1"}\n\n`);
+        }
+      } else if (pathname === "/message" && request.method === "POST") {
+        if (process.env.EXPIRED) return response.writeHead(404).end("no such session");
+        // Some servers use 200 and a text instead of 202.
+        response.writeHead(200, { "Content-Type": "text/plain" }).end("Accepted");
+        handle(JSON.parse(body), (answer) => events.write(`event: message\ndata: ${JSON.stringify(answer)}\n\n`));
+      } else {
+        response.writeHead(pathname === "/sse" ? 405 : 404).end();
+      }
     });
   });
   server.listen(0, "127.0.0.1", () => console.log(server.address().port));

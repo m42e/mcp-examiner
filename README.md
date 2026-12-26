@@ -7,7 +7,7 @@ MCP Examiner is a desktop workbench and headless CLI for inspecting, calling, an
 ## What it does
 
 - Import MCP server definitions from VS Code, Claude, MCP Inspector, or generic MCP JSON.
-- Connect over standard I/O or Streamable HTTP. HTTP + SSE and WebSocket servers can be imported and edited, but not connected yet.
+- Connect over standard I/O, Streamable HTTP, or the older HTTP + SSE. WebSocket servers can be imported and edited, but not connected yet.
 - Inspect negotiated protocol versions, server capabilities, tools, resources, prompts, and session traffic.
 - Call tools and read resources with schema-aware forms, raw JSON controls, and formatted results.
 - Author, generate, validate, and run JSON or YAML test sets with assertions.

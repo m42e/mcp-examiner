@@ -507,6 +507,7 @@ test("imports, connects, and exercises manual server primitives", async ({ page 
           }
           return {
             serverName: "fixture",
+            transport: "http",
             protocolVersion: "2025-11-25",
             authorization: {
               discoverySource: "protectedResourceMetadata",

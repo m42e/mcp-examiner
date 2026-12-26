@@ -167,6 +167,8 @@ export type OAuthSnapshot = {
 
 export type ConnectionSnapshot = {
   serverName: string;
+  /** The transport in use, which "auto" does not tell. */
+  transport: "stdio" | "http" | "sse";
   protocolVersion: string;
   authorization: OAuthSnapshot | null;
   serverInfo: unknown | null;

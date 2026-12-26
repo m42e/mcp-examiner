@@ -77,6 +77,46 @@ impl TransportRecorder {
             .clone()
     }
 
+    /// Whether the last MCP message got a response that servers with the older
+    /// HTTP + SSE transport give to Streamable HTTP requests.
+    pub(crate) fn rejects_streamable_http(&self) -> bool {
+        let state = self.state.lock().expect("transport recorder poisoned");
+        state
+            .observations
+            .iter()
+            .rfind(|observation| {
+                observation
+                    .request_body
+                    .as_ref()
+                    .is_some_and(|body| body.get("jsonrpc").is_some())
+            })
+            .is_some_and(|observation| match observation.status {
+                Some(404 | 405) => true,
+                // A JSON-RPC error comes from a server that understood the request.
+                Some(400) => observation.response_kind.as_deref() != Some("json"),
+                _ => false,
+            })
+    }
+
+    pub(crate) fn request_count(&self) -> usize {
+        self.state
+            .lock()
+            .expect("transport recorder poisoned")
+            .observations
+            .len()
+    }
+
+    /// Whether an event stream was opened after the first `skip` requests.
+    pub(crate) fn opened_event_stream(&self, skip: usize) -> bool {
+        self.state
+            .lock()
+            .expect("transport recorder poisoned")
+            .observations
+            .iter()
+            .skip(skip)
+            .any(|observation| observation.response_kind.as_deref() == Some("sse"))
+    }
+
     fn record_request(
         &self,
         request: &reqwest::Request,
@@ -392,6 +432,7 @@ pub struct ObservableHttpClient {
     client: reqwest::Client,
     recorder: TransportRecorder,
     control: HttpRequestControl,
+    answers_on_stream: bool,
 }
 
 impl ObservableHttpClient {
@@ -404,7 +445,15 @@ impl ObservableHttpClient {
                 .expect("failed to build HTTP client"),
             recorder,
             control,
+            answers_on_stream: false,
         }
+    }
+
+    /// For HTTP + SSE: the response to a POST only tells whether the server
+    /// accepted the message.
+    pub(crate) fn with_answers_on_stream(mut self) -> Self {
+        self.answers_on_stream = true;
+        self
     }
 
     /// Sends a POST request and stores the index of its observation.
@@ -501,7 +550,9 @@ impl ObservableHttpClient {
                 .finish(index, Some("accepted"), None, session_id.as_deref(), None);
             return Ok(StreamableHttpPostResponse::Accepted);
         }
-        if status == reqwest::StatusCode::NOT_FOUND && session_id.is_some() {
+        if status == reqwest::StatusCode::NOT_FOUND
+            && (session_id.is_some() || self.answers_on_stream)
+        {
             let error = StreamableHttpError::SessionExpired;
             self.recorder.finish(
                 index,
@@ -531,9 +582,10 @@ impl ObservableHttpClient {
                 .text()
                 .await
                 .unwrap_or_else(|_| "<failed to read response body>".to_owned());
-            if content_type
-                .as_deref()
-                .is_some_and(|value| value.starts_with(JSON_MIME_TYPE))
+            if !self.answers_on_stream
+                && content_type
+                    .as_deref()
+                    .is_some_and(|value| value.starts_with(JSON_MIME_TYPE))
                 && let Some(message) = parse_json_rpc_error(&body)
             {
                 let response_body = serde_json::to_value(&message).ok();
@@ -557,6 +609,13 @@ impl ObservableHttpClient {
                 Some(&format!("HTTP {status}")),
             );
             return Err(error);
+        }
+        if self.answers_on_stream {
+            let body = response.text().await.unwrap_or_default();
+            let body = (!body.is_empty()).then(|| body_value(body));
+            self.recorder
+                .finish(index, Some("accepted"), body, None, None);
+            return Ok(StreamableHttpPostResponse::Accepted);
         }
         match content_type.as_deref() {
             Some(value) if value.starts_with(EVENT_STREAM_MIME_TYPE) => {
@@ -965,8 +1024,8 @@ impl StreamableHttpClient for ObservableHttpClient {
         let response = match self.client.execute(request).await {
             Ok(response) => response,
             Err(error) => {
-                self.recorder
-                    .finish(index, None, None, None, Some(&error.to_string()));
+                let reason = request_failure(&error).to_string();
+                self.recorder.finish(index, None, None, None, Some(&reason));
                 return Err(StreamableHttpError::Client(error));
             }
         };
@@ -1010,14 +1069,24 @@ impl StreamableHttpClient for ObservableHttpClient {
             return Err(error);
         }
         let content_type = content_type(&response);
-        let response = match response.error_for_status() {
-            Ok(response) => response,
-            Err(error) => {
-                self.recorder
-                    .finish(index, None, None, None, Some(&error.to_string()));
-                return Err(StreamableHttpError::Client(error));
-            }
-        };
+        let status = response.status();
+        if !status.is_success() {
+            let body = response
+                .text()
+                .await
+                .unwrap_or_else(|_| "<failed to read response body>".to_owned());
+            let error = StreamableHttpError::UnexpectedServerResponse(Cow::Owned(format!(
+                "HTTP {status}: {body}"
+            )));
+            self.recorder.finish(
+                index,
+                None,
+                Some(body_value(body)),
+                None,
+                Some(&format!("HTTP {status}")),
+            );
+            return Err(error);
+        }
         if !content_type.as_deref().is_some_and(|value| {
             value.starts_with(EVENT_STREAM_MIME_TYPE) || value.starts_with(JSON_MIME_TYPE)
         }) {

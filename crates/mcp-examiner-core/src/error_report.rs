@@ -4,7 +4,9 @@ use std::{error::Error, fmt, io};
 
 use rmcp::{
     service::{ClientInitializeError, ServiceError},
-    transport::{DynamicTransportError, streamable_http_client::StreamableHttpError},
+    transport::{
+        DynamicTransportError, auth::AuthError, streamable_http_client::StreamableHttpError,
+    },
 };
 use serde::{Deserialize, Serialize};
 
@@ -124,6 +126,17 @@ impl ProtocolError {
                 );
                 report.details(details)
             }
+            Self::TransportFallback { http, sse } => {
+                let report = http.report();
+                let details = format!(
+                    "{}\nHTTP + SSE: {}",
+                    report.details.as_deref().unwrap_or_default(),
+                    sse.report()
+                );
+                report
+                    .hint("Neither Streamable HTTP nor the older HTTP + SSE worked. Check the path of the URL. The Network tab shows both attempts.")
+                    .details(details)
+            }
             Self::Spawn { command, source } => {
                 let report = report(ErrorKind::Process);
                 match source.kind() {
@@ -159,7 +172,7 @@ impl ProtocolError {
             Self::VersionMismatch { .. } => report(ErrorKind::Protocol)
                 .hint("Choose 'Auto negotiate' or the version of the server as protocol."),
             Self::UnsupportedTransport(_) => report(ErrorKind::Configuration)
-                .hint("Use Streamable HTTP if the server supports it."),
+                .hint("Use Streamable HTTP or HTTP + SSE if the server supports it."),
             Self::Cancelled => report(ErrorKind::Cancelled),
             Self::Closed | Self::NotConnected(_) => report(ErrorKind::ConnectionClosed),
             Self::OAuthAuthorizationRequired => report(ErrorKind::AuthorizationRequired),
@@ -190,6 +203,18 @@ impl ProtocolError {
 impl From<ErrorReport> for ProtocolError {
     fn from(report: ErrorReport) -> Self {
         Self::Failed(Box::new(report))
+    }
+}
+
+impl From<StreamableHttpError<reqwest::Error>> for ProtocolError {
+    fn from(error: StreamableHttpError<reqwest::Error>) -> Self {
+        match error {
+            StreamableHttpError::AuthRequired(_)
+            | StreamableHttpError::Auth(AuthError::AuthorizationRequired) => {
+                Self::OAuthAuthorizationRequired
+            }
+            error => http_failure(&error).into(),
+        }
     }
 }
 
@@ -318,6 +343,11 @@ fn http_failure(error: &StreamableHttpError<reqwest::Error>) -> ErrorReport {
         )
         .hint("Add the required scope to the OAuth settings of the server.")
         .details(error.to_string()),
+        StreamableHttpError::ServerDoesNotSupportSse => ErrorReport::new(
+            ErrorKind::Http,
+            "The server does not offer an event stream at this URL (HTTP 405)",
+        )
+        .hint("It may use the newer Streamable HTTP. Choose that transport or Auto-detect."),
         StreamableHttpError::SessionExpired => ErrorReport::new(
             ErrorKind::ConnectionClosed,
             "The server ended the session (HTTP 404)",
@@ -418,7 +448,7 @@ fn http_response(response: &str) -> ErrorReport {
         ),
         404 => report.hint("Check the path of the URL. MCP endpoints often end in /mcp."),
         405 => report.hint(
-            "The URL does not accept MCP requests. The server may only support the older HTTP + SSE transport.",
+            "The URL does not accept MCP requests. The server may only support the older HTTP + SSE. Choose that transport or Auto-detect.",
         ),
         429 => report.hint("The server limits the number of requests. Try again later."),
         500..=599 => report.hint("The server failed. Its own log may tell why."),

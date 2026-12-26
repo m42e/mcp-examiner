@@ -69,8 +69,16 @@ fn http_transport(url: String) -> TransportConfig {
 }
 
 async fn http(name: &str, timeout_ms: Option<u64>) -> (ServerProfile, Child) {
+    let (address, server) = serve("http", &[]).await;
+    let transport = http_transport(format!("{address}/mcp"));
+    (profile(name, transport, timeout_ms), server)
+}
+
+/// Starts the test server and returns its address.
+async fn serve(mode: &str, env: &[(&str, &str)]) -> (String, Child) {
     let mut server = Command::new("node")
-        .args([fixture(), "http".to_owned()])
+        .args([fixture(), mode.to_owned()])
+        .envs(env.iter().copied())
         .stdout(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
@@ -81,12 +89,25 @@ async fn http(name: &str, timeout_ms: Option<u64>) -> (ServerProfile, Child) {
         .await
         .unwrap()
         .unwrap();
-    let transport = TransportConfig::Http {
-        url: format!("http://127.0.0.1:{port}/mcp"),
+    (format!("http://127.0.0.1:{port}"), server)
+}
+
+async fn sse(name: &str, timeout_ms: Option<u64>, env: &[(&str, &str)]) -> (ServerProfile, Child) {
+    let (address, server) = serve("sse", env).await;
+    let transport = TransportConfig::Sse {
+        url: format!("{address}/sse"),
         headers: BTreeMap::new(),
         oauth: None,
     };
     (profile(name, transport, timeout_ms), server)
+}
+
+fn auto_transport(url: String) -> TransportConfig {
+    TransportConfig::Auto {
+        url,
+        headers: BTreeMap::new(),
+        oauth: None,
+    }
 }
 
 /// Fails instead of hanging when something blocks.
@@ -474,4 +495,134 @@ async fn records_an_interrupted_event_stream() {
             .is_some_and(|error| error.contains("interrupted")),
         "{observations:?}"
     );
+}
+
+#[tokio::test]
+async fn cancels_hanging_sse_calls() {
+    let (profile, _server) = sse("hanging", None, &[]).await;
+    hanging_call_can_be_cancelled(profile).await;
+}
+
+#[tokio::test]
+async fn disconnects_during_hanging_sse_calls() {
+    let (profile, _server) = sse("hanging", None, &[]).await;
+    hanging_call_does_not_block_disconnect(profile).await;
+}
+
+#[tokio::test]
+async fn times_out_hanging_sse_calls() {
+    let (profile, _server) = sse("hanging", Some(500), &[]).await;
+    hanging_call_times_out(profile).await;
+}
+
+#[tokio::test]
+async fn records_the_traffic_of_sse_servers() {
+    let (profile, _server) = sse("old", None, &[]).await;
+    let manager = SessionManager::default();
+    let snapshot = promptly(manager.connect(&profile)).await.unwrap();
+    assert_eq!(snapshot.transport, "sse");
+    promptly(call(&manager, "old", "echo")).await.unwrap();
+
+    let observations = manager.http_observations("old").await;
+    let events = observations[0].response_body.as_ref().unwrap().to_string();
+    assert_eq!(observations[0].method, "GET");
+    assert!(events.contains("/message?session=1"), "{events}");
+    assert!(events.contains("serverInfo"), "{events}");
+    assert!(
+        observations[1..].iter().all(|request| {
+            request.method == "POST"
+                && request.url.ends_with("/message?session=1")
+                && request.status == Some(200)
+                && request.error.is_none()
+        }),
+        "{observations:?}"
+    );
+}
+
+#[tokio::test]
+async fn auto_detects_sse_servers() {
+    let (address, _server) = serve("sse", &[]).await;
+    let mut profile = profile("auto", auto_transport(format!("{address}/sse")), None);
+    let manager = SessionManager::default();
+    let snapshot = promptly(manager.connect(&profile)).await.unwrap();
+    assert_eq!(snapshot.transport, "sse");
+
+    profile.protocol = ProtocolSelection::Auto {
+        legacy_version: None,
+    };
+    let snapshot = promptly(manager.connect(&profile)).await.unwrap();
+    assert_eq!(snapshot.transport, "sse");
+    assert_eq!(snapshot.tools.len(), 7);
+}
+
+#[tokio::test]
+async fn auto_detects_streamable_http_servers() {
+    let (address, _server) = serve("http", &[]).await;
+    let profile = profile("auto", auto_transport(format!("{address}/mcp")), None);
+    let manager = SessionManager::default();
+    let snapshot = promptly(manager.connect(&profile)).await.unwrap();
+    assert_eq!(snapshot.transport, "http");
+    let observations = manager.http_observations("auto").await;
+    assert_eq!(observations[0].method, "POST");
+}
+
+#[tokio::test]
+async fn explains_when_no_http_transport_works() {
+    let (address, _server) = serve("sse", &[]).await;
+    let profile = profile("auto", auto_transport(format!("{address}/wrong")), None);
+    let error = promptly(SessionManager::default().connect(&profile))
+        .await
+        .unwrap_err()
+        .report();
+    assert!(error.summary.contains("HTTP 404"), "{error}");
+    assert!(error.hint.as_ref().unwrap().contains("Neither"), "{error}");
+    assert!(
+        error.details.as_ref().unwrap().contains("HTTP + SSE:"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn explains_problems_of_sse_servers() {
+    async fn failure(timeout_ms: Option<u64>, env: &[(&str, &str)]) -> ErrorReport {
+        let (profile, _server) = sse("old", timeout_ms, env).await;
+        promptly(SessionManager::default().connect(&profile))
+            .await
+            .unwrap_err()
+            .report()
+    }
+    let error = failure(None, &[("ENDPOINT", "http://other.test/message")]).await;
+    assert!(error.summary.contains("different address"), "{error}");
+    let error = failure(Some(400), &[("ENDPOINT", "")]).await;
+    assert_eq!(error.kind, ErrorKind::Timeout, "{error}");
+    let error = failure(None, &[("EXPIRED", "1")]).await;
+    assert!(error.summary.contains("ended the session"), "{error}");
+
+    // A Streamable HTTP server that is configured with the older transport.
+    let (address, _server) = serve("http", &[]).await;
+    let transport = TransportConfig::Sse {
+        url: format!("{address}/mcp"),
+        headers: BTreeMap::new(),
+        oauth: None,
+    };
+    let error = promptly(SessionManager::default().connect(&profile("new", transport, None)))
+        .await
+        .unwrap_err()
+        .report();
+    assert!(
+        error.hint.as_ref().unwrap().contains("Streamable HTTP"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn reports_an_sse_server_that_ends_during_a_call() {
+    let (profile, _server) = sse("crashing", None, &[]).await;
+    let manager = SessionManager::default();
+    promptly(manager.connect(&profile)).await.unwrap();
+    let error = promptly(call(&manager, "crashing", "crash"))
+        .await
+        .unwrap_err()
+        .report();
+    assert_eq!(error.kind, ErrorKind::ConnectionClosed, "{error}");
 }

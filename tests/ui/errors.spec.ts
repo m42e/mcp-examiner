@@ -192,13 +192,27 @@ test("runs tests with the values that were entered for the connection", async ({
 });
 
 test("tells that a transport is not supported before connecting", async ({ page }) => {
-  const legacy = { ...httpProfile("legacy"), transport: { type: "sse", url: "https://a.test/sse", headers: {}, oauth: null } };
   const socket = { ...httpProfile("socket"), transport: { type: "websocket", url: "wss://a.test", headers: {} } };
-  await mockBackend(page, { configs: { "/tmp/a.json": { profiles: [legacy, socket] } } });
+  await mockBackend(page, { configs: { "/tmp/a.json": { profiles: [socket, httpProfile("remote")] } } });
   await openRecent(page, "a.json");
-  await expect(page.locator(".problem-banner")).toContainText("HTTP + SSE is not supported yet");
+  await expect(page.locator(".problem-banner")).toContainText("WebSocket is not supported yet");
   await expect(page.getByRole("button", { name: "Connect", exact: true })).toBeDisabled();
   await expect(page.locator(".server-row").filter({ hasText: "socket" })).toContainText("WebSocket");
+  await selectServer(page, "remote");
   await page.getByRole("button", { name: "Edit MCP server" }).click();
   await expect(page.getByRole("option", { name: "WebSocket (not supported yet)" })).toHaveAttribute("disabled");
+});
+
+test("tells which transport was detected", async ({ page }) => {
+  const auto = { ...httpProfile("alpha"), transport: { type: "auto", url: "https://a.test/sse", headers: {}, oauth: null } };
+  await mockBackend(page, {
+    configs: { "/tmp/a.json": { profiles: [auto] } },
+    commands: { connect_server: () => snapshot("alpha", { transport: "sse" }) },
+  });
+  await openRecent(page, "a.json");
+  await expect(page.locator(".connection-summary")).toContainText("Auto-detect");
+  await expect(page.locator(".connection-summary")).not.toContainText("HTTP + SSE");
+  await connect(page);
+  await page.locator(".workspace-tabs").getByRole("button", { name: /Overview/ }).click();
+  await expect(page.locator(".connection-summary")).toContainText("Auto-detect (HTTP + SSE)");
 });

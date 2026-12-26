@@ -86,6 +86,7 @@ export function stdioProfile(name: string) {
 export function snapshot(serverName: string, overrides: Args = {}) {
   return {
     serverName,
+    transport: "http",
     protocolVersion: "2025-11-25",
     authorization: null,
     serverInfo: { name: serverName, version: "1.0.0" },

@@ -18,9 +18,12 @@ The structured editor supports these transport choices:
 | --- | --- |
 | Standard I/O | Command, one argument per line, working directory, environment file, and environment entries. |
 | Streamable HTTP | URL, headers, optional OAuth settings. |
-| Auto-detect | Same as Streamable HTTP. Other remote transports are not tried yet. |
+| HTTP + SSE | Same as Streamable HTTP. For servers that only support MCP 2024-11-05; their URLs often end in `/sse`. |
+| Auto-detect | Same as Streamable HTTP. HTTP + SSE is tried when the server rejects Streamable HTTP with status 400, 404, or 405. The Overview tab shows which one is in use. |
 
-HTTP + SSE and WebSocket servers can be imported, edited, and saved, but not connected yet.
+With HTTP + SSE, all answers arrive in the event stream. The Network tab shows them in the first `GET` request, not next to the `POST` that they belong to.
+
+WebSocket servers can be imported, edited, and saved, but not connected yet.
 
 All profiles also have a protocol mode. **Auto negotiate** is the default; the dropdown can pin one of the revisions reported by `mcp-examiner versions`.
 

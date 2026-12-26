@@ -37,7 +37,7 @@ export function NetworkPanel({
     <div className="protocol-panel">
       <div className="panel-heading-row">
         <div>
-          <span className="eyebrow">Streamable HTTP</span>
+          <span className="eyebrow">HTTP</span>
           <h2>Network observations</h2>
         </div>
         <button className="secondary-button" type="button" onClick={refresh} disabled={loading}>
