@@ -1,7 +1,7 @@
 import { ChevronDown, LoaderCircle, LogIn, Pencil, PlugZap, RefreshCw, Unplug, X } from "lucide-react";
 import type { AppInfo, ConnectionSnapshot, ServerProfile } from "../../contracts";
 import { CancelButton } from "../primitives/CancelButton";
-import { endpointLabel, protocolValue } from "../../lib/profile";
+import { endpointLabel, isUnsupported, protocolValue } from "../../lib/profile";
 
 export type ServerHeaderProps = {
   profile: ServerProfile;
@@ -122,7 +122,7 @@ export function ServerHeader({
             className="primary-button"
             type="button"
             onClick={onConnect}
-            disabled={!canConnect || connecting}
+            disabled={!canConnect || connecting || isUnsupported(profile.transport.type)}
           >
             {connecting ? (
               <LoaderCircle className="spin" size={16} />

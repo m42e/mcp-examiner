@@ -18,9 +18,9 @@ The structured editor supports these transport choices:
 | --- | --- |
 | Standard I/O | Command, one argument per line, working directory, environment file, and environment entries. |
 | Streamable HTTP | URL, headers, optional OAuth settings. |
-| HTTP + SSE | URL, headers, optional OAuth settings. |
-| Auto-detect | Remote URL and headers with automatic transport selection. |
-| WebSocket | URL and headers. |
+| Auto-detect | Same as Streamable HTTP. Other remote transports are not tried yet. |
+
+HTTP + SSE and WebSocket servers can be imported, edited, and saved, but not connected yet.
 
 All profiles also have a protocol mode. **Auto negotiate** is the default; the dropdown can pin one of the revisions reported by `mcp-examiner versions`.
 

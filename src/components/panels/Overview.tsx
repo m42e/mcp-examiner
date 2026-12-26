@@ -10,7 +10,7 @@ import type {
   ErrorReport,
 } from "../../contracts";
 import { discoveryErrorTitle } from "../../lib/discovery";
-import { endpointLabel, transportLabel } from "../../lib/profile";
+import { endpointLabel, isUnsupported, transportLabel } from "../../lib/profile";
 import { isTauriRuntime } from "../../lib/tauri";
 import { ProblemBanner } from "../primitives/ProblemBanner";
 
@@ -182,6 +182,12 @@ export function Overview({
 
   return (
     <div className="overview-grid">
+      {isUnsupported(profile.transport.type) && (
+        <ProblemBanner
+          title={`${transportLabel(profile.transport)} is not supported yet`}
+          message="This server cannot be connected. Use Streamable HTTP if the server supports it."
+        />
+      )}
       {connectionError && <ProblemBanner title="Could not connect" message={connectionError} />}
       {Object.entries(connection?.discoveryErrors ?? {}).map(([primitive, message]) => (
         <ProblemBanner key={primitive} title={discoveryErrorTitle(primitive)} message={message} />

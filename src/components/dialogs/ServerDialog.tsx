@@ -1,9 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, LoaderCircle, Save, X } from "lucide-react";
 import type { SecretSummary, TransportConfig } from "../../contracts";
-import type { ServerDraft, ServerEditorState } from "../../lib/profile";
+import { isUnsupported, type ServerDraft, type ServerEditorState } from "../../lib/profile";
 import { KeyValueEditor } from "../primitives/KeyValueEditor";
 import { errorText } from "../../lib/errors";
+
+const transportOptions: [TransportConfig["type"], string][] = [
+  ["stdio", "Standard I/O"],
+  ["http", "Streamable HTTP"],
+  ["auto", "Auto-detect"],
+  ["sse", "HTTP + SSE"],
+  ["websocket", "WebSocket"],
+];
 
 export function ServerDialog({
   state,
@@ -69,7 +77,7 @@ export function ServerDialog({
 
         <div className="server-form">
           <label><span>Name</span><input autoFocus value={draft.name} onChange={(event) => update({ name: event.currentTarget.value })} /></label>
-          <label><span>Transport</span><select value={draft.transportType} onChange={(event) => update({ transportType: event.currentTarget.value as TransportConfig["type"] })}><option value="stdio">Standard I/O</option><option value="http">Streamable HTTP</option><option value="sse">HTTP + SSE</option><option value="auto">Auto-detect</option><option value="websocket">WebSocket</option></select></label>
+          <label><span>Transport</span><select value={draft.transportType} onChange={(event) => update({ transportType: event.currentTarget.value as TransportConfig["type"] })}>{transportOptions.map(([type, label]) => <option key={type} value={type} disabled={isUnsupported(type) && type !== draft.transportType}>{isUnsupported(type) ? `${label} (not supported yet)` : label}</option>)}</select></label>
           <label><span>Protocol</span><select value={draft.protocol} onChange={(event) => update({ protocol: event.currentTarget.value })}><option value="auto">Auto negotiate</option>{protocolVersions.map((version) => <option key={version} value={`exact:${version}`}>{version}</option>)}</select></label>
           <label><span>Timeout (ms)</span><input type="number" min="1" value={draft.timeout} onChange={(event) => update({ timeout: event.currentTarget.value })} placeholder="Default" title="Limit for connecting and for each request. Defaults: 60000 ms to connect, 300000 ms per request." /></label>
 
